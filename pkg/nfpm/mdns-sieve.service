@@ -1,0 +1,18 @@
+[Unit]
+Description=mDNS Sieve Reflector Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdns-sieve
+Group=mdns-sieve
+ExecStart=/usr/bin/mdns-sieve --config /etc/mdns-sieve/config.yaml
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+StateDirectory=mdns-sieve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,166 @@
+#!/bin/sh
+set -eu
+
+REPO="__REPO__"
+TAG="__TAG__"
+VERSION="__VERSION__"
+RELEASE="__RELEASE__"
+KEY_FILE="__KEY_FILE__"
+BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Error: Please run this installer as root (e.g. 'curl -fsSL ... | sudo sh')." >&2
+    exit 1
+fi
+
+ARCH="$(uname -m)"
+case "$ARCH" in
+    x86_64|amd64)
+        ARCH="x86_64"
+        DEB_ARCH="amd64"
+        ;;
+    aarch64|arm64)
+        ARCH="aarch64"
+        DEB_ARCH="arm64"
+        ;;
+    *)
+        echo "Error: Unsupported architecture '${ARCH}'. Supported: x86_64, aarch64." >&2
+        exit 1
+        ;;
+esac
+
+fetch_file() {
+    url="$1"
+    dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$dest"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$dest" "$url"
+    else
+        echo "Error: Neither 'curl' nor 'wget' is installed." >&2
+        exit 1
+    fi
+}
+
+TMPDIR="$(mktemp -d)"
+chmod 755 "$TMPDIR"
+cleanup() {
+    rm -rf "$TMPDIR"
+}
+trap cleanup EXIT INT TERM
+
+CONFIG_PATH="/etc/mdns-sieve/config.yaml"
+echo "Installing mdns-sieve (${VERSION}-r${RELEASE}, ${ARCH}) from ${TAG}..."
+
+if [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
+    CONFIG_PATH="/etc/mdns-sieve.yaml"
+    echo "Detected Alpine Linux (apk + OpenRC)."
+    mkdir -p /etc/apk/keys
+    fetch_file "${BASE_URL}/${KEY_FILE}" "/etc/apk/keys/${KEY_FILE}"
+
+    APK_MAIN="mdns-sieve-${VERSION}-r${RELEASE}.${ARCH}.apk"
+    APK_OPENRC="mdns-sieve-openrc-${VERSION}-r${RELEASE}.${ARCH}.apk"
+    fetch_file "${BASE_URL}/${APK_MAIN}" "${TMPDIR}/${APK_MAIN}"
+    fetch_file "${BASE_URL}/${APK_OPENRC}" "${TMPDIR}/${APK_OPENRC}"
+
+    apk add "${TMPDIR}/${APK_MAIN}" "${TMPDIR}/${APK_OPENRC}"
+
+    if [ ! -f /etc/mdns-sieve.yaml ]; then
+        touch /etc/mdns-sieve.yaml
+        echo "Created empty config at /etc/mdns-sieve.yaml"
+    fi
+
+    rc-update add mdns-sieve default >/dev/null 2>&1 || true
+    rc-service mdns-sieve restart
+    echo "mdns-sieve installed and started via OpenRC."
+elif command -v dpkg >/dev/null 2>&1; then
+    echo "Detected Debian/Ubuntu (deb)."
+    DEB_FILE="mdns-sieve_${VERSION}-${RELEASE}_${DEB_ARCH}.deb"
+    fetch_file "${BASE_URL}/${DEB_FILE}" "${TMPDIR}/${DEB_FILE}"
+
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get install -y "${TMPDIR}/${DEB_FILE}"
+    else
+        dpkg -i "${TMPDIR}/${DEB_FILE}"
+    fi
+    echo "mdns-sieve installed via .deb package."
+elif command -v rpm >/dev/null 2>&1; then
+    echo "Detected Fedora/RHEL/CentOS (rpm)."
+    RPM_FILE="mdns-sieve-${VERSION}-${RELEASE}.${ARCH}.rpm"
+    fetch_file "${BASE_URL}/${RPM_FILE}" "${TMPDIR}/${RPM_FILE}"
+
+    if command -v dnf >/dev/null 2>&1; then
+        dnf install -y "${TMPDIR}/${RPM_FILE}"
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y "${TMPDIR}/${RPM_FILE}"
+    else
+        rpm -Uvh "${TMPDIR}/${RPM_FILE}"
+    fi
+    echo "mdns-sieve installed via .rpm package."
+else
+    BIN_TAR="mdns-sieve-${ARCH}.tar.gz"
+    fetch_file "${BASE_URL}/${BIN_TAR}" "${TMPDIR}/${BIN_TAR}"
+    tar -xzf "${TMPDIR}/${BIN_TAR}" -C /usr/local/bin mdns-sieve
+    chmod 755 /usr/local/bin/mdns-sieve
+
+    if command -v restorecon >/dev/null 2>&1; then
+        restorecon -v /usr/local/bin/mdns-sieve >/dev/null 2>&1 || true
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        echo "Detected systemd."
+        if ! id mdns-sieve >/dev/null 2>&1; then
+            if command -v useradd >/dev/null 2>&1; then
+                useradd --system --no-create-home --shell /usr/sbin/nologin mdns-sieve
+            elif command -v adduser >/dev/null 2>&1; then
+                adduser --system --no-create-home --group mdns-sieve
+            else
+                echo "Error: Could not create 'mdns-sieve' user (useradd/adduser not found)." >&2
+                exit 1
+            fi
+        fi
+
+        mkdir -p /etc/mdns-sieve
+        if [ ! -f /etc/mdns-sieve/config.yaml ]; then
+            touch /etc/mdns-sieve/config.yaml
+            echo "Created empty config at /etc/mdns-sieve/config.yaml"
+        fi
+        chown -R mdns-sieve:mdns-sieve /etc/mdns-sieve
+
+        cat <<'EOF' > /etc/systemd/system/mdns-sieve.service
+[Unit]
+Description=mDNS Sieve Reflector Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdns-sieve
+Group=mdns-sieve
+ExecStart=/usr/local/bin/mdns-sieve --config /etc/mdns-sieve/config.yaml
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+StateDirectory=mdns-sieve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+        systemctl daemon-reload
+        systemctl enable mdns-sieve >/dev/null 2>&1 || true
+        systemctl restart mdns-sieve
+        echo "mdns-sieve installed and started via systemd."
+    else
+        if command -v setcap >/dev/null 2>&1; then
+            setcap cap_net_raw+ep /usr/local/bin/mdns-sieve || true
+        fi
+        echo "Installed binary to /usr/local/bin/mdns-sieve (systemd not detected)."
+        echo "Run manually with: /usr/local/bin/mdns-sieve --config /path/to/config.yaml"
+        exit 0
+    fi
+fi
+
+echo "Web UI is listening on http://127.0.0.1:8080 (localhost only by default)."
+echo "To access it remotely, set web_server.host in ${CONFIG_PATH} and restart mdns-sieve."

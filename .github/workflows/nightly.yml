@@ -77,6 +77,10 @@ jobs:
           echo "Files to be attached to nightly release:"
           ls -la release-files
 
+          printf 'Automated nightly prerelease built from `main` (`%s`).\n\n' "${{ github.sha }}" > release-body.md
+          bash .github/scripts/generate_install_script.sh "${{ github.repository }}" "nightly" "release-files"
+          bash .github/scripts/release_downloads_table.sh "${{ github.repository }}" "nightly" "release-files" "release-body.md"
+
       - name: Update nightly tag
         run: |
           git config user.name "github-actions[bot]"
@@ -100,8 +104,7 @@ jobs:
         with:
           tag_name: nightly
           name: Nightly Build
-          body: |
-            Automated nightly prerelease built from `main` (`${{ github.sha }}`).
+          body_path: release-body.md
           draft: false
           prerelease: true
           make_latest: false

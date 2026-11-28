@@ -19,4 +19,8 @@ package() {
 
     mkdir -p "$pkgdir"/etc/init.d
     install -Dm755 "$startdir"/mdns-sieve.initd "$pkgdir"/etc/init.d/mdns-sieve
+
+    mkdir -p "$pkgdir"/etc
+    printf '# mDNS Sieve configuration — edit this file or manage settings via the Web UI on port 8080.\n' > "$pkgdir"/etc/mdns-sieve.yaml
+    chmod 644 "$pkgdir"/etc/mdns-sieve.yaml
 }

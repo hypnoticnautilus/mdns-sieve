@@ -1,0 +1,32 @@
+name: "mdns-sieve"
+arch: "${NFPM_ARCH}"
+platform: "linux"
+version: "${NFPM_VERSION}"
+release: "${NFPM_RELEASE}"
+section: "net"
+priority: "optional"
+maintainer: "mdns-sieve contributors <https://github.com/hypnoticnautilus/mdns-sieve>"
+description: "Lightweight mDNS & SSDP reflector and filtering daemon with embedded Web UI"
+homepage: "https://github.com/hypnoticnautilus/mdns-sieve"
+license: "MIT"
+
+contents:
+  - src: "/tmp/mdns-sieve-bin"
+    dst: "/usr/bin/mdns-sieve"
+    file_info:
+      mode: 0755
+
+  - src: "/work/pkg/nfpm/mdns-sieve.service"
+    dst: "/usr/lib/systemd/system/mdns-sieve.service"
+    file_info:
+      mode: 0644
+
+  - src: "/work/pkg/nfpm/config.yaml"
+    dst: "/etc/mdns-sieve/config.yaml"
+    type: "config|noreplace"
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: "/work/pkg/nfpm/scripts/postinstall.sh"
+  preremove: "/work/pkg/nfpm/scripts/preremove.sh"

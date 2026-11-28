@@ -36,9 +36,13 @@ jobs:
           echo "Files to be attached to release:"
           ls -la release-files
 
+          bash .github/scripts/generate_install_script.sh "${{ github.repository }}" "${{ github.ref_name }}" "release-files"
+          bash .github/scripts/release_downloads_table.sh "${{ github.repository }}" "${{ github.ref_name }}" "release-files" "release-body.md"
+
       - name: Create Draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-body.md
           draft: true
           prerelease: false
           generate_release_notes: true
