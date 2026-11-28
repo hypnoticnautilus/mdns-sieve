@@ -88,7 +88,6 @@ jobs:
       - name: Stage distribution artifacts
         run: |
           ARCH="${{ matrix.arch }}"
-          ALPINE_ARCH="${{ matrix.alpine_arch }}"
           TARGET="${{ matrix.rust_target }}"
 
           # Standalone binary archive (do not publish raw ELF binary)
@@ -98,13 +97,7 @@ jobs:
           tar -czf "dist/${ARCH}/mdns-sieve-${ARCH}.tar.gz" -C bin-staging mdns-sieve
           rm -rf bin-staging
 
-          # Package repository archive for Alpine
-          mkdir -p "staging/${ALPINE_ARCH}"
-          cp dist/${ARCH}/*.apk "staging/${ALPINE_ARCH}/"
-          cp dist/${ARCH}/APKINDEX.tar.gz "staging/${ALPINE_ARCH}/"
-          cp dist/${ARCH}/*.rsa.pub "staging/"
-          tar -czf "dist/${ARCH}/mdns-sieve-alpine-${ARCH}.tar.gz" -C staging .
-          rm -rf staging
+          # Remove standalone APKINDEX.tar.gz (only APKs and signing key are published)
           rm -f "dist/${ARCH}/APKINDEX.tar.gz"
 
           # Tag individual APK filenames with architecture to prevent naming collisions

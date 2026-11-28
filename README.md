@@ -32,69 +32,123 @@ IoT devices often broadcast state advertisements. Since multicast Wi-Fi frames a
 
 ## Quick Start
 
-The daemon is written in Rust (`rs/`) and embeds the web dashboard directly into the binary.
+### 1. Install `mdns-sieve`
 
-### 1. Build the Binary
-If you have a local Rust toolchain installed, you can compile it natively:
-```bash
-cd rs/
-cargo build --release
-```
-For cross-compilation (e.g. to ARM targets like Raspberry Pi), we provide a wrapper script that uses Docker:
-```bash
-./rs/cargo.sh build --release --target aarch64-unknown-linux-musl
+Prebuilt binaries and Alpine packages are published on the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) and [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) pages for `x86_64` and `aarch64`.
+
+#### Option A: Automatic Installer Script (Recommended)
+Run `install.sh` as `root` (or with `sudo`) to automatically detect your architecture (`x86_64` / `aarch64`) and OS (Alpine APK + OpenRC, or binary archive + systemd), create an empty config if missing, and start the service:
+
+```sh
+# With curl
+curl -fsSL https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/install.sh | sudo sh
+
+# With wget (e.g. Alpine Linux as root)
+wget -qO- https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/install.sh | sh
 ```
 
-### 2. Configure mdns-sieve
-Create a `config.yaml` file to define your active interfaces, rules, tracking options, and web server options. Example:
+*(For a tagged release, replace `nightly` with the release tag, e.g. `v0.1.0`.)*
+
+#### Option B: Alpine Linux (Manual APK Install)
+Download `*.rsa.pub`, `mdns-sieve-<version>.<arch>.apk`, and `mdns-sieve-openrc-<version>.<arch>.apk` for your architecture (`x86_64` or `aarch64`) from the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) or [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) page, then run:
+
+```sh
+# Trust the signing key and install
+cp *.rsa.pub /etc/apk/keys/
+apk add ./mdns-sieve-*.apk
+```
+
+#### Option C: Other Linux Distributions (Manual Binary Archive)
+```sh
+ARCH=$(uname -m)   # x86_64 or aarch64
+wget -O- "https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/mdns-sieve-${ARCH}.tar.gz" \
+  | tar -xz -C /usr/local/bin
+chmod 755 /usr/local/bin/mdns-sieve
+```
+
+---
+
+### 2. Minimal Configuration
+
+`mdns-sieve` starts with safe defaults (`default_action: drop`, Web UI enabled on `0.0.0.0:8080`), so an empty config file is enough to launch the daemon and configure interfaces and rules from the Web GUI.
+
+If you want the Web UI to listen on a specific IP address or non-default port, add `web_server`:
+
 ```yaml
-interfaces:
-  - eth0   # Trusted LAN
-  - wlan0  # IoT Wi-Fi
-
-default_action: drop
-rewrite_mixed_packets: true
-forward_known_answers: false
-
-rules:
-  # Forward Trusted devices casting to IoT Chromecast
-  - action: forward
-    services:
-      - "_googlecast._tcp.local"
-    src: "*"
-    dst: "*"
-
-# Database persistence for tracking packets
-tracking:
-  enabled: true
-  db_path: "/var/lib/mdns-sieve/responses.db"
-  flush_interval_seconds: 5
-  retention_days: 7
-  max_records: 50000
-
-# Embedded Web GUI / JSON API
 web_server:
-  enabled: true
-  host: "0.0.0.0"
-  port: 8080
+  host: "192.168.1.1"
+  port: 9090
 ```
 
-### 3. Run the Daemon
-The daemon requires the `CAP_NET_RAW` capability to bind sockets to specific network interfaces using `SO_BINDTODEVICE`.
+---
 
-You can grant this capability to the compiled binary using `setcap` to run without root privileges:
-```bash
-sudo setcap cap_net_raw+ep rs/target/release/mdns-sieve
-./rs/target/release/mdns-sieve --config config.yaml
+### 3. Run as a Service
+
+#### Alpine Linux (OpenRC)
+The `mdns-sieve-openrc` package installs `/etc/init.d/mdns-sieve` (reading `/etc/mdns-sieve.yaml`):
+
+```sh
+touch /etc/mdns-sieve.yaml
+rc-update add mdns-sieve default
+rc-service mdns-sieve start
 ```
 
-Alternatively, you can run the daemon directly using `sudo`:
-```bash
-sudo ./rs/target/release/mdns-sieve --config config.yaml
+#### Debian / Ubuntu / Fedora / CentOS / RHEL (systemd)
+
+Create a dedicated system user and a writable config directory (so Web UI edits and `.bak` backups can be saved without granting write access to `/etc`):
+
+```sh
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin mdns-sieve
+sudo mkdir -p /etc/mdns-sieve
+sudo touch /etc/mdns-sieve/config.yaml
+sudo chown -R mdns-sieve:mdns-sieve /etc/mdns-sieve
 ```
+
+Create `/etc/systemd/system/mdns-sieve.service`:
+
+```ini
+[Unit]
+Description=mDNS Sieve Reflector Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdns-sieve
+Group=mdns-sieve
+ExecStart=/usr/local/bin/mdns-sieve --config /etc/mdns-sieve/config.yaml
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+StateDirectory=mdns-sieve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start the service:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now mdns-sieve
+```
+
+> **Note for SELinux (Fedora / CentOS / RHEL):** If SELinux is enforcing, ensure `/usr/local/bin/mdns-sieve` has the `bin_t` context (`sudo restorecon -v /usr/local/bin/mdns-sieve`) if systemd fails to execute it.
+
+#### Manual Foreground Run (Optional)
+If you want to test without a service manager, grant `CAP_NET_RAW` (or run with `sudo`):
+
+```sh
+sudo setcap cap_net_raw+ep /usr/local/bin/mdns-sieve
+touch mdns-sieve.yaml
+/usr/local/bin/mdns-sieve --config mdns-sieve.yaml
+```
+
+---
 
 ### 4. Access the Web GUI
-Open `http://your_server:8080` in your browser to access the dashboard.
+Open `http://<your-server>:8080` (or your configured `host:port`) in your browser to select network interfaces, create filtering rules, and inspect live traffic.
 
 ---
 
@@ -149,3 +203,18 @@ This repository is organized as follows:
   * `src/server.rs` — `axum` HTTP server providing stats, message history queries, and the embedded Web GUI.
   * `src/main.rs` — CLI entrypoint, configuration loading, and signal handling.
 * `pkg/apk/` — Alpine Linux packaging scripts and Docker build environments.
+
+---
+
+## Building from Source
+
+If you have a local Rust toolchain installed, you can compile natively:
+```sh
+cd rs/
+cargo build --release
+```
+
+For cross-compilation (e.g., to `aarch64` targets like Raspberry Pi) using Docker:
+```sh
+./rs/cargo.sh build --release --target aarch64-unknown-linux-musl
+```
