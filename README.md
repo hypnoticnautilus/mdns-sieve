@@ -34,7 +34,7 @@ IoT devices often broadcast state advertisements. Since multicast Wi-Fi frames a
 
 ### 1. Install `mdns-sieve`
 
-Prebuilt binaries and Alpine packages are published on the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) and [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) pages for `x86_64` and `aarch64`.
+Prebuilt binaries and packages are published on the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) and [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) pages for `x86_64` and `aarch64`.
 
 #### Option A: Automatic Installer Script (Recommended)
 Run `install.sh` as `root` (or with `sudo`) to automatically detect your architecture (`x86_64` / `aarch64`) and OS (Alpine APK + OpenRC, or binary archive + systemd), create an empty config if missing, and start the service:
@@ -69,23 +69,26 @@ Download the package for your distribution from the [Nightly Builds](https://git
   ```sh
   ARCH=$(uname -m)   # x86_64 or aarch64
   wget -O- "https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/mdns-sieve-${ARCH}.tar.gz" \
-    | tar -xz -C /usr/local/bin
-  chmod 755 /usr/local/bin/mdns-sieve
+    | sudo tar -xz -C /usr/local/bin
+  sudo chmod 755 /usr/local/bin/mdns-sieve
+  sudo touch /etc/mdns-sieve.yaml
   ```
 
 ---
 
 ### 2. Minimal Configuration
 
-`mdns-sieve` starts with safe defaults (`default_action: drop`, Web UI enabled on `0.0.0.0:8080`), so an empty config file is enough to launch the daemon and configure interfaces and rules from the Web GUI.
+`mdns-sieve` starts with safe defaults (`default_action: drop`, Web UI enabled on `127.0.0.1:8080`), so an empty config file is enough to launch the daemon and configure interfaces and rules from the Web GUI.
 
-If you want the Web UI to listen on a specific IP address or non-default port, add `web_server`:
+Because the Web UI binds to localhost (`127.0.0.1`) by default for security, add `web_server` if you want to access it from another machine (e.g. a specific management IP or `0.0.0.0`) or use a non-default port:
 
 ```yaml
 web_server:
   host: "192.168.1.1"
   port: 9090
 ```
+
+> **Note:** `mdns-sieve` must be restarted after changing `web_server` settings (host, port, or `disabled`) for the new bind address to take effect.
 
 ---
 

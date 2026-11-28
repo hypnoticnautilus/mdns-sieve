@@ -221,7 +221,7 @@ impl FilterRule {
     }
 }
 
-fn default_web_host() -> String { "0.0.0.0".to_string() }
+fn default_web_host() -> String { "127.0.0.1".to_string() }
 fn default_web_port() -> u16 { 8080 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -1165,7 +1165,7 @@ mod tests {
         assert_eq!(cfg.default_action, "drop");
         let ws = cfg.web_server.expect("web_server should default to Some");
         assert!(!ws.disabled);
-        assert_eq!(ws.host, "0.0.0.0");
+        assert_eq!(ws.host, "127.0.0.1");
         assert_eq!(ws.port, 8080);
 
         let disabled_cfg = AppConfigData::from_yaml_str("web_server:\n  disabled: true\n").unwrap();

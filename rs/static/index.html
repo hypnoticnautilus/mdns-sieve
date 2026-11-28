@@ -700,8 +700,8 @@
             <div class="config-form-grid">
               <div class="form-group">
                 <label for="cfgWebHost">Listen Host / IP Address</label>
-                <input type="text" id="cfgWebHost" class="config-input" value="0.0.0.0" placeholder="0.0.0.0" onchange="onWebServerConfigChange()" oninput="onWebServerConfigChange()">
-                <p class="help-text">Use <code>0.0.0.0</code> for all interfaces or a specific management IP.</p>
+                <input type="text" id="cfgWebHost" class="config-input" value="127.0.0.1" placeholder="127.0.0.1" onchange="onWebServerConfigChange()" oninput="onWebServerConfigChange()">
+                <p class="help-text">Use <code>127.0.0.1</code> for localhost only, <code>0.0.0.0</code> for all interfaces, or a specific management IP.</p>
               </div>
               <div class="form-group">
                 <label for="cfgWebPort">Listen Port</label>

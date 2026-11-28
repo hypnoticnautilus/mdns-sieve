@@ -1421,7 +1421,7 @@ function defaultConfigTemplate() {
     forward_known_answers: false,
     web_server: {
       disabled: false,
-      host: '0.0.0.0',
+      host: '127.0.0.1',
       port: 8080,
     },
     tracking: {
@@ -1456,7 +1456,7 @@ function normalizeConfigData(raw) {
   const ws = raw.web_server || {};
   const web_server = {
     disabled: Boolean(ws.disabled),
-    host: String(ws.host || '0.0.0.0').trim() || '0.0.0.0',
+    host: String(ws.host || '127.0.0.1').trim() || '127.0.0.1',
     port: Number(ws.port) > 0 ? Number(ws.port) : 8080,
   };
 
@@ -1978,7 +1978,7 @@ function renderTrackingAndWebSection() {
 
   const inpHost = document.getElementById('cfgWebHost');
   const inpPort = document.getElementById('cfgWebPort');
-  if (inpHost) inpHost.value = ws.host || '0.0.0.0';
+  if (inpHost) inpHost.value = ws.host || '127.0.0.1';
   if (inpPort) inpPort.value = ws.port || 8080;
 }
 
@@ -2015,7 +2015,7 @@ function onWebServerConfigChange() {
   if (!draftConfigData) return;
   const inpHost = document.getElementById('cfgWebHost');
   const inpPort = document.getElementById('cfgWebPort');
-  const host = (inpHost ? inpHost.value.trim() : '') || '0.0.0.0';
+  const host = (inpHost ? inpHost.value.trim() : '') || '127.0.0.1';
   const port = Math.min(65535, Math.max(1, parseInt(inpPort ? inpPort.value : '8080', 10) || 8080));
 
   draftConfigData.web_server = {
@@ -2510,11 +2510,11 @@ function generateClientSideYamlPreview(cfg) {
   lines.push(`forward_known_answers: ${Boolean(cfg.forward_known_answers)}`);
   lines.push('');
 
-  const ws = cfg.web_server || { disabled: false, host: '0.0.0.0', port: 8080 };
+  const ws = cfg.web_server || { disabled: false, host: '127.0.0.1', port: 8080 };
   lines.push('# 3. Web Dashboard Server');
   lines.push('web_server:');
   lines.push(`  disabled: ${Boolean(ws.disabled)}`);
-  lines.push(`  host: "${ws.host || '0.0.0.0'}"`);
+  lines.push(`  host: "${ws.host || '127.0.0.1'}"`);
   lines.push(`  port: ${ws.port || 8080}`);
   lines.push('');
 
