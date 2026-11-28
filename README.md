@@ -92,21 +92,19 @@ web_server:
 
 ---
 
-### 3. Run as a Service
+### 3. Service Management
 
-#### Alpine Linux (OpenRC)
-The `mdns-sieve-openrc` package installs `/etc/init.d/mdns-sieve` (reading `/etc/mdns-sieve.yaml`):
+* **`install.sh`, `.deb`, and `.rpm`:** Automatically create the `mdns-sieve` user, place the configuration at `/etc/mdns-sieve/config.yaml`, and enable/start the `systemd` service (`sudo systemctl restart mdns-sieve` after editing `web_server` settings).
+* **Alpine Linux (Manual `.apk` install):** The `mdns-sieve-openrc` package installs `/etc/init.d/mdns-sieve` and `/etc/mdns-sieve.yaml`:
+  ```sh
+  rc-update add mdns-sieve default
+  rc-service mdns-sieve start
+  ```
 
-```sh
-touch /etc/mdns-sieve.yaml
-rc-update add mdns-sieve default
-rc-service mdns-sieve start
-```
+<details>
+<summary>Manual systemd / foreground setup (only needed for raw <code>.tar.gz</code> installs)</summary>
 
-#### Debian / Ubuntu / Fedora / CentOS / RHEL (systemd)
-
-Create a dedicated system user and a writable config directory (so Web UI edits and `.bak` backups can be saved without granting write access to `/etc`):
-
+#### systemd (`Debian / Ubuntu / Fedora / CentOS / RHEL`)
 ```sh
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin mdns-sieve
 sudo mkdir -p /etc/mdns-sieve
@@ -115,7 +113,6 @@ sudo chown -R mdns-sieve:mdns-sieve /etc/mdns-sieve
 ```
 
 Create `/etc/systemd/system/mdns-sieve.service`:
-
 ```ini
 [Unit]
 Description=mDNS Sieve Reflector Daemon
@@ -137,23 +134,20 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Enable and start the service:
-
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now mdns-sieve
 ```
 
-> **Note for SELinux (Fedora / CentOS / RHEL):** If SELinux is enforcing, ensure `/usr/local/bin/mdns-sieve` has the `bin_t` context (`sudo restorecon -v /usr/local/bin/mdns-sieve`) if systemd fails to execute it.
+> **Note for SELinux (Fedora / CentOS / RHEL):** If SELinux is enforcing, run `sudo restorecon -v /usr/local/bin/mdns-sieve` if `systemd` fails to execute it.
 
-#### Manual Foreground Run (Optional)
-If you want to test without a service manager, grant `CAP_NET_RAW` (or run with `sudo`):
-
+#### Foreground Run
 ```sh
 sudo setcap cap_net_raw+ep /usr/local/bin/mdns-sieve
-touch mdns-sieve.yaml
-/usr/local/bin/mdns-sieve --config mdns-sieve.yaml
+/usr/local/bin/mdns-sieve --config /etc/mdns-sieve.yaml
 ```
+
+</details>
 
 ---
 
