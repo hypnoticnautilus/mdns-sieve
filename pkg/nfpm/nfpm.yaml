@@ -21,7 +21,7 @@ contents:
     file_info:
       mode: 0644
 
-  - src: "/work/pkg/nfpm/config.yaml"
+  - src: "/work/pkg/nfpm/default-config.yaml"
     dst: "/etc/mdns-sieve/config.yaml"
     type: "config|noreplace"
     file_info:
