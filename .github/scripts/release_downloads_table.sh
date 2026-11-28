@@ -15,14 +15,29 @@ link_for() {
 {
     echo "### Downloads"
     echo ""
-    echo "| Architecture | Binary Archive | APK Packages |"
-    echo "| :--- | :--- | :--- |"
+    echo "| Architecture | Binary Archive | Debian / Ubuntu (.deb) | Fedora / RHEL (.rpm) | Alpine Linux (.apk) |"
+    echo "| :--- | :--- | :--- | :--- | :--- |"
 
     for arch in x86_64 aarch64; do
+        deb_arch="amd64"
+        if [ "$arch" = "aarch64" ]; then
+            deb_arch="arm64"
+        fi
+
         bin_cell="-"
         if [ -f "${FILES_DIR}/mdns-sieve-${arch}.tar.gz" ]; then
             bin_cell="$(link_for "mdns-sieve-${arch}.tar.gz")"
         fi
+
+        deb_cell="-"
+        for f in "${FILES_DIR}"/*_"${deb_arch}".deb; do
+            [ -f "$f" ] && deb_cell="$(link_for "$(basename "$f")")" && break
+        done
+
+        rpm_cell="-"
+        for f in "${FILES_DIR}"/*."${arch}".rpm; do
+            [ -f "$f" ] && rpm_cell="$(link_for "$(basename "$f")")" && break
+        done
 
         apk_links=()
         for f in "${FILES_DIR}"/*."${arch}".apk; do
@@ -34,7 +49,7 @@ link_for() {
             apk_cell="${apk_cell%<br>}"
         fi
 
-        echo "| **${arch}** | ${bin_cell} | ${apk_cell} |"
+        echo "| **${arch}** | ${bin_cell} | ${deb_cell} | ${rpm_cell} | ${apk_cell} |"
     done
 
     for key_file in "${FILES_DIR}"/*.rsa.pub; do

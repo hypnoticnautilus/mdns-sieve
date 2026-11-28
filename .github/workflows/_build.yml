@@ -85,6 +85,10 @@ jobs:
           fi
           ./pkg/apk/docker_build.sh $KEY_ARG -a ${{ matrix.alpine_arch }} -o dist/${{ matrix.arch }} rs/target/${{ matrix.rust_target }}/release/mdns-sieve
 
+      - name: Package DEB and RPM
+        run: |
+          ./pkg/nfpm/docker_build.sh -a ${{ matrix.arch }} -o dist/${{ matrix.arch }} rs/target/${{ matrix.rust_target }}/release/mdns-sieve
+
       - name: Stage distribution artifacts
         run: |
           ARCH="${{ matrix.arch }}"

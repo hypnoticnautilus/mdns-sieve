@@ -49,22 +49,29 @@ wget -qO- https://github.com/hypnoticnautilus/mdns-sieve/releases/download/night
 
 *(For a tagged release, replace `nightly` with the release tag, e.g. `v0.1.0`.)*
 
-#### Option B: Alpine Linux (Manual APK Install)
-Download `*.rsa.pub`, `mdns-sieve-<version>.<arch>.apk`, and `mdns-sieve-openrc-<version>.<arch>.apk` for your architecture (`x86_64` or `aarch64`) from the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) or [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) page, then run:
+#### Option B: Manual Package / Archive Install
+Download the package for your distribution from the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) or [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) page:
 
-```sh
-# Trust the signing key and install
-cp *.rsa.pub /etc/apk/keys/
-apk add ./mdns-sieve-*.apk
-```
-
-#### Option C: Other Linux Distributions (Manual Binary Archive)
-```sh
-ARCH=$(uname -m)   # x86_64 or aarch64
-wget -O- "https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/mdns-sieve-${ARCH}.tar.gz" \
-  | tar -xz -C /usr/local/bin
-chmod 755 /usr/local/bin/mdns-sieve
-```
+* **Debian / Ubuntu (`.deb`):**
+  ```sh
+  sudo apt-get install ./mdns-sieve_*.deb
+  ```
+* **Fedora / CentOS / RHEL (`.rpm`):**
+  ```sh
+  sudo dnf install ./mdns-sieve-*.rpm
+  ```
+* **Alpine Linux (`.apk`):**
+  ```sh
+  cp *.rsa.pub /etc/apk/keys/
+  apk add ./mdns-sieve-*.apk
+  ```
+* **Other Linux (`.tar.gz`):**
+  ```sh
+  ARCH=$(uname -m)   # x86_64 or aarch64
+  wget -O- "https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/mdns-sieve-${ARCH}.tar.gz" \
+    | tar -xz -C /usr/local/bin
+  chmod 755 /usr/local/bin/mdns-sieve
+  ```
 
 ---
 

@@ -4,6 +4,7 @@ set -eu
 REPO="__REPO__"
 TAG="__TAG__"
 VERSION="__VERSION__"
+RELEASE="__RELEASE__"
 KEY_FILE="__KEY_FILE__"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
@@ -16,9 +17,11 @@ ARCH="$(uname -m)"
 case "$ARCH" in
     x86_64|amd64)
         ARCH="x86_64"
+        DEB_ARCH="amd64"
         ;;
     aarch64|arm64)
         ARCH="aarch64"
+        DEB_ARCH="arm64"
         ;;
     *)
         echo "Error: Unsupported architecture '${ARCH}'. Supported: x86_64, aarch64." >&2
@@ -45,15 +48,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Installing mdns-sieve (${VERSION}, ${ARCH}) from ${TAG}..."
+echo "Installing mdns-sieve (${VERSION}-r${RELEASE}, ${ARCH}) from ${TAG}..."
 
 if [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
     echo "Detected Alpine Linux (apk + OpenRC)."
     mkdir -p /etc/apk/keys
     fetch_file "${BASE_URL}/${KEY_FILE}" "/etc/apk/keys/${KEY_FILE}"
 
-    APK_MAIN="mdns-sieve-${VERSION}.${ARCH}.apk"
-    APK_OPENRC="mdns-sieve-openrc-${VERSION}.${ARCH}.apk"
+    APK_MAIN="mdns-sieve-${VERSION}-r${RELEASE}.${ARCH}.apk"
+    APK_OPENRC="mdns-sieve-openrc-${VERSION}-r${RELEASE}.${ARCH}.apk"
     fetch_file "${BASE_URL}/${APK_MAIN}" "${TMPDIR}/${APK_MAIN}"
     fetch_file "${BASE_URL}/${APK_OPENRC}" "${TMPDIR}/${APK_OPENRC}"
 
@@ -67,6 +70,30 @@ if [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
     rc-update add mdns-sieve default >/dev/null 2>&1 || true
     rc-service mdns-sieve restart
     echo "mdns-sieve installed and started via OpenRC."
+elif command -v dpkg >/dev/null 2>&1; then
+    echo "Detected Debian/Ubuntu (deb)."
+    DEB_FILE="mdns-sieve_${VERSION}-${RELEASE}_${DEB_ARCH}.deb"
+    fetch_file "${BASE_URL}/${DEB_FILE}" "${TMPDIR}/${DEB_FILE}"
+
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get install -y "${TMPDIR}/${DEB_FILE}"
+    else
+        dpkg -i "${TMPDIR}/${DEB_FILE}"
+    fi
+    echo "mdns-sieve installed via .deb package."
+elif command -v rpm >/dev/null 2>&1; then
+    echo "Detected Fedora/RHEL/CentOS (rpm)."
+    RPM_FILE="mdns-sieve-${VERSION}-${RELEASE}.${ARCH}.rpm"
+    fetch_file "${BASE_URL}/${RPM_FILE}" "${TMPDIR}/${RPM_FILE}"
+
+    if command -v dnf >/dev/null 2>&1; then
+        dnf install -y "${TMPDIR}/${RPM_FILE}"
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y "${TMPDIR}/${RPM_FILE}"
+    else
+        rpm -Uvh "${TMPDIR}/${RPM_FILE}"
+    fi
+    echo "mdns-sieve installed via .rpm package."
 else
     BIN_TAR="mdns-sieve-${ARCH}.tar.gz"
     fetch_file "${BASE_URL}/${BIN_TAR}" "${TMPDIR}/${BIN_TAR}"
