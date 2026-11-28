@@ -37,7 +37,7 @@ IoT devices often broadcast state advertisements. Since multicast Wi-Fi frames a
 Prebuilt binaries and packages are published on the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) and [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) pages for `x86_64` and `aarch64`.
 
 #### Option A: Automatic Installer Script (Recommended)
-Run `install.sh` as `root` (or with `sudo`) to automatically detect your architecture (`x86_64` / `aarch64`) and OS (Alpine APK + OpenRC, or binary archive + systemd), create an empty config if missing, and start the service:
+Run `install.sh` as `root` (or with `sudo`) to automatically detect your architecture (`x86_64` / `aarch64`) and OS (`.deb`, `.rpm`, `.apk`, or `.tar.gz` fallback), ensure a config file exists, and enable/start the service:
 
 ```sh
 # With curl
@@ -198,15 +198,20 @@ GUI controls allowing users to reset dashboard counters and purge SQLite trackin
 ## Project Structure
 
 This repository is organized as follows:
-* `rs/` — Rust package (Core reflector daemon, internal JSON API, and Web GUI).
+* `rs/` — Rust package (Core reflector daemon, internal JSON API, and embedded Web GUI).
+  * `cargo.sh` — Docker wrapper script for building and running tests.
+  * `build.rs` — Embeds version (`<tag>-r<rev>`) and git commit metadata at compile time.
   * `src/mdns/` — Custom binary mDNS parser with recursion pointer protection.
   * `src/ssdp/` — HTTPMU SSDP packet parser and cross-interface reflector (`239.255.255.250:1900`).
-  * `src/config.rs` — YAML configuration rule validation and matching engine.
+  * `src/config.rs` — YAML configuration rule validation, matching engine, and write-access checks.
   * `src/reflector.rs` — Linux `SO_BINDTODEVICE` isolated sockets and recovery event loop.
   * `src/database.rs` — SQLite DatabaseManager for metrics persistence and automated pruning.
   * `src/server.rs` — `axum` HTTP server providing stats, message history queries, and the embedded Web GUI.
   * `src/main.rs` — CLI entrypoint, configuration loading, and signal handling.
-* `pkg/apk/` — Alpine Linux packaging scripts and Docker build environments.
+  * `static/` — Embedded frontend assets (`index.html`, `app.js`, `style.css`, `favicon.svg`).
+* `pkg/apk/` — Alpine Linux packaging scripts, OpenRC init script, and Docker build wrapper.
+* `pkg/nfpm/` — `nfpm` configuration, `systemd` service unit, and scripts for `.deb` and `.rpm` packages.
+* `.github/` — CI, release, and nightly build workflows plus release asset/installer generators.
 
 ---
 
