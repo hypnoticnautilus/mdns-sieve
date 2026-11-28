@@ -43,6 +43,7 @@ pub struct CommandServerManager {
     config_path: Option<String>,
     config_data: Option<AppConfigData>,
     config_tx: Option<tokio::sync::watch::Sender<Arc<AppConfig>>>,
+    config_writable: bool,
 
     pub stats_total: u64,
     pub stats_forwarded: u64,
@@ -86,6 +87,7 @@ impl CommandServerManager {
             config_path: None,
             config_data: None,
             config_tx: None,
+            config_writable: true,
             stats_total,
             stats_forwarded,
             stats_partially_forwarded,
@@ -102,6 +104,7 @@ impl CommandServerManager {
         config_data: AppConfigData,
         config_tx: tokio::sync::watch::Sender<Arc<AppConfig>>,
     ) {
+        self.config_writable = crate::config::is_config_writable(&config_path);
         self.config_path = Some(config_path);
         self.config_data = Some(config_data);
         self.config_tx = Some(config_tx);
@@ -120,7 +123,7 @@ impl CommandServerManager {
         } else {
             AppConfigData {
                 interfaces: self.configured_interfaces.clone(),
-                default_action: "forward".to_string(),
+                default_action: "drop".to_string(),
                 rewrite_mixed_packets: false,
                 forward_known_answers: false,
                 web_server: self.config_server.clone(),
@@ -138,19 +141,15 @@ impl CommandServerManager {
         // Prevent locking out the Web GUI by ensuring web_server remains enabled
         match new_data.web_server {
             Some(ref mut ws) => {
-                ws.enabled = true;
+                ws.disabled = false;
             }
             None => {
                 if let Some(ref existing_ws) = self.config_server {
                     let mut ws = existing_ws.clone();
-                    ws.enabled = true;
+                    ws.disabled = false;
                     new_data.web_server = Some(ws);
                 } else {
-                    new_data.web_server = Some(WebServerConfig {
-                        enabled: true,
-                        host: "0.0.0.0".to_string(),
-                        port: 8080,
-                    });
+                    new_data.web_server = Some(WebServerConfig::default());
                 }
             }
         }
@@ -200,7 +199,7 @@ impl CommandServerManager {
     }
 
     pub fn record_message_deferred(&mut self, record: MessageRecord) -> Option<FlushTask> {
-        let web_enabled = self.config_server.as_ref().map(|c| c.enabled).unwrap_or(false);
+        let web_enabled = self.config_server.as_ref().map(|c| !c.disabled).unwrap_or(true);
         let tracking_enabled = self.tracking_config.as_ref().map(|c| c.enabled).unwrap_or(false);
 
         if web_enabled || tracking_enabled {
@@ -545,6 +544,7 @@ async fn api_get_config(State(manager): State<Arc<Mutex<CommandServerManager>>>)
     let restart_required = mgr.is_restart_required();
     let config_path = mgr.config_path.clone().unwrap_or_else(|| "/etc/mdns-sieve.yaml".to_string());
     let bound_web_server = mgr.bound_web_server.clone();
+    let config_writable = mgr.config_writable;
 
     Json(json!({
         "status": "ok",
@@ -552,6 +552,7 @@ async fn api_get_config(State(manager): State<Arc<Mutex<CommandServerManager>>>)
             "config": cfg_data,
             "yaml": yaml,
             "config_path": config_path,
+            "config_writable": config_writable,
             "restart_required": restart_required,
             "bound_web_server": bound_web_server,
         }
@@ -587,12 +588,14 @@ async fn api_save_config(
         Ok((updated_cfg, yaml, restart_required)) => {
             let config_path = mgr.config_path.clone().unwrap_or_else(|| "/etc/mdns-sieve.yaml".to_string());
             let bound_web_server = mgr.bound_web_server.clone();
+            let config_writable = mgr.config_writable;
             Json(json!({
                 "status": "ok",
                 "data": {
                     "config": updated_cfg,
                     "yaml": yaml,
                     "config_path": config_path,
+                    "config_writable": config_writable,
                     "restart_required": restart_required,
                     "bound_web_server": bound_web_server,
                 }
@@ -641,7 +644,7 @@ mod tests {
             rewrite_mixed_packets: false,
             forward_known_answers: false,
             web_server: Some(WebServerConfig {
-                enabled: true,
+                disabled: false,
                 host: "0.0.0.0".to_string(),
                 port: 8080,
             }),
@@ -677,7 +680,7 @@ mod tests {
         updated_data.interfaces = vec!["eth0".to_string(), "wlan0".to_string()];
         updated_data.default_action = "drop".to_string();
         updated_data.web_server = Some(WebServerConfig {
-            enabled: false, // should be forced back to true
+            disabled: true, // should be forced back to false
             host: "127.0.0.1".to_string(), // changed host -> restart_required = true
             port: 9090,
         });
@@ -692,7 +695,7 @@ mod tests {
 
         let (saved_cfg, _yaml, restart_required) = mgr.apply_updated_config(updated_data).unwrap();
         assert!(restart_required);
-        assert!(saved_cfg.web_server.as_ref().unwrap().enabled);
+        assert!(!saved_cfg.web_server.as_ref().unwrap().disabled);
         assert_eq!(mgr.configured_interfaces, vec!["eth0".to_string(), "wlan0".to_string()]);
 
         // Verify watch channel received the hot-reloaded AppConfig
@@ -723,7 +726,7 @@ mod tests {
             rewrite_mixed_packets: false,
             forward_known_answers: false,
             web_server: Some(WebServerConfig {
-                enabled: true,
+                disabled: false,
                 host: "127.0.0.1".to_string(),
                 port: 8080,
             }),

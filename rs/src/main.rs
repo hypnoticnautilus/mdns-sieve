@@ -26,7 +26,21 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     
-    let (config, config_data) = AppConfig::load_from_file_with_data(&args.config)?;
+    let (config, config_data) = match AppConfig::load_from_file_with_data(&args.config) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            std::process::exit(1);
+        }
+    };
+    let config_writable = crate::config::is_config_writable(&args.config);
+    if !config_writable {
+        eprintln!(
+            "Warning: Configuration file '{}' is not writable; Web UI changes will not persist across restarts.",
+            args.config
+        );
+    }
+
     let config_arc = Arc::new(config);
     let (config_tx, config_rx) = tokio::sync::watch::channel(config_arc.clone());
 
@@ -39,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = Arc::new(Mutex::new(mgr_inner));
 
     if let Some(ws_cfg) = &config_arc.web_server {
-        if ws_cfg.enabled {
+        if !ws_cfg.disabled {
             let mgr_clone = manager.clone();
             let host = ws_cfg.host.clone();
             let port = ws_cfg.port;

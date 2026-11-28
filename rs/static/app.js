@@ -1408,6 +1408,7 @@ let lastServerYaml = '';
 let configFilePath = '/etc/mdns-sieve.yaml';
 let detectedSystemInterfaces = [];
 let serverRestartRequired = false;
+let configWritable = true;
 let boundWebServer = null;
 let highlightedRuleIndex = null;
 let draggedRuleIndex = null;
@@ -1415,11 +1416,11 @@ let draggedRuleIndex = null;
 function defaultConfigTemplate() {
   return {
     interfaces: [],
-    default_action: 'forward',
+    default_action: 'drop',
     rewrite_mixed_packets: false,
     forward_known_answers: false,
     web_server: {
-      enabled: true,
+      disabled: false,
       host: '0.0.0.0',
       port: 8080,
     },
@@ -1448,13 +1449,13 @@ function normalizeConfigData(raw) {
     ? raw.interfaces.map(s => String(s).trim()).filter(Boolean)
     : [];
 
-  const default_action = String(raw.default_action || 'forward').toLowerCase() === 'drop' ? 'drop' : 'forward';
+  const default_action = String(raw.default_action || 'drop').toLowerCase() === 'forward' ? 'forward' : 'drop';
   const rewrite_mixed_packets = Boolean(raw.rewrite_mixed_packets);
   const forward_known_answers = Boolean(raw.forward_known_answers);
 
   const ws = raw.web_server || {};
   const web_server = {
-    enabled: true,
+    disabled: Boolean(ws.disabled),
     host: String(ws.host || '0.0.0.0').trim() || '0.0.0.0',
     port: Number(ws.port) > 0 ? Number(ws.port) : 8080,
   };
@@ -1590,6 +1591,7 @@ async function loadConfigFromServer() {
     draftConfigData = cloneConfig(savedConfigData);
     lastServerYaml = data.yaml || '';
     configFilePath = data.config_path || '/etc/mdns-sieve.yaml';
+    configWritable = data.config_writable !== undefined ? Boolean(data.config_writable) : true;
     serverRestartRequired = Boolean(data.restart_required);
     boundWebServer = data.bound_web_server || null;
 
@@ -1630,6 +1632,7 @@ function updateDirtyStateUI() {
   const btnSave = document.getElementById('btnSaveConfig');
   const pathEl = document.getElementById('configFilePath');
   const restartBanner = document.getElementById('configRestartBanner');
+  const readOnlyBanner = document.getElementById('configReadOnlyBanner');
 
   if (pathEl) pathEl.textContent = configFilePath;
 
@@ -1652,6 +1655,9 @@ function updateDirtyStateUI() {
 
   if (restartBanner) {
     restartBanner.classList.toggle('hidden', !serverRestartRequired);
+  }
+  if (readOnlyBanner) {
+    readOnlyBanner.classList.toggle('hidden', configWritable);
   }
 }
 
@@ -2013,7 +2019,7 @@ function onWebServerConfigChange() {
   const port = Math.min(65535, Math.max(1, parseInt(inpPort ? inpPort.value : '8080', 10) || 8080));
 
   draftConfigData.web_server = {
-    enabled: true,
+    disabled: false,
     host,
     port,
   };
@@ -2420,6 +2426,7 @@ async function saveAndApplyConfig() {
     draftConfigData = cloneConfig(savedConfigData);
     lastServerYaml = data.yaml || '';
     configFilePath = data.config_path || configFilePath;
+    configWritable = data.config_writable !== undefined ? Boolean(data.config_writable) : configWritable;
     serverRestartRequired = Boolean(data.restart_required);
     boundWebServer = data.bound_web_server || boundWebServer;
 
@@ -2498,15 +2505,15 @@ function generateClientSideYamlPreview(cfg) {
   }
   lines.push('');
   lines.push('# 2. Global Routing Policy');
-  lines.push(`default_action: ${yamlQuoteScalar(cfg.default_action || 'forward')}`);
+  lines.push(`default_action: ${yamlQuoteScalar(cfg.default_action || 'drop')}`);
   lines.push(`rewrite_mixed_packets: ${Boolean(cfg.rewrite_mixed_packets)}`);
   lines.push(`forward_known_answers: ${Boolean(cfg.forward_known_answers)}`);
   lines.push('');
 
-  const ws = cfg.web_server || { enabled: true, host: '0.0.0.0', port: 8080 };
+  const ws = cfg.web_server || { disabled: false, host: '0.0.0.0', port: 8080 };
   lines.push('# 3. Web Dashboard Server');
   lines.push('web_server:');
-  lines.push(`  enabled: ${Boolean(ws.enabled)}`);
+  lines.push(`  disabled: ${Boolean(ws.disabled)}`);
   lines.push(`  host: "${ws.host || '0.0.0.0'}"`);
   lines.push(`  port: ${ws.port || 8080}`);
   lines.push('');
@@ -2658,6 +2665,7 @@ async function saveYamlDirectlyFromModal() {
     draftConfigData = cloneConfig(savedConfigData);
     lastServerYaml = data.yaml || '';
     configFilePath = data.config_path || configFilePath;
+    configWritable = data.config_writable !== undefined ? Boolean(data.config_writable) : configWritable;
     serverRestartRequired = Boolean(data.restart_required);
     boundWebServer = data.bound_web_server || boundWebServer;
 

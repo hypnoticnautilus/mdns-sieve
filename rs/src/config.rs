@@ -221,11 +221,27 @@ impl FilterRule {
     }
 }
 
+fn default_web_host() -> String { "0.0.0.0".to_string() }
+fn default_web_port() -> u16 { 8080 }
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct WebServerConfig {
-    pub enabled: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default = "default_web_host")]
     pub host: String,
+    #[serde(default = "default_web_port")]
     pub port: u16,
+}
+
+impl Default for WebServerConfig {
+    fn default() -> Self {
+        Self {
+            disabled: false,
+            host: default_web_host(),
+            port: default_web_port(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -389,15 +405,20 @@ pub struct SsdpConfig {
     pub rules: Vec<SsdpRuleConfig>,
 }
 
+fn default_action_drop() -> String { "drop".to_string() }
+fn default_web_server() -> Option<WebServerConfig> { Some(WebServerConfig::default()) }
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AppConfigData {
     #[serde(default)]
     pub interfaces: Vec<String>,
+    #[serde(default = "default_action_drop")]
     pub default_action: String,
     #[serde(default)]
     pub rewrite_mixed_packets: bool,
     #[serde(default)]
     pub forward_known_answers: bool,
+    #[serde(default = "default_web_server")]
     pub web_server: Option<WebServerConfig>,
     pub tracking: Option<TrackingConfig>,
     #[serde(default)]
@@ -751,6 +772,28 @@ impl AppConfigData {
     }
 }
 
+/// Checks whether the configuration file (and its parent directory for atomic writes) is writable.
+pub fn is_config_writable<P: AsRef<Path>>(path: P) -> bool {
+    let path_ref = path.as_ref();
+    if fs::OpenOptions::new().write(true).open(path_ref).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let parent = match path_ref.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        if let Ok(c_path) = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes()) {
+            // Safety: c_path is a valid NUL-terminated C string.
+            if unsafe { libc::access(c_path.as_ptr(), libc::W_OK) } != 0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub interfaces: Vec<String>,
@@ -814,8 +857,19 @@ impl AppConfig {
     }
 
     pub fn load_from_file_with_data<P: AsRef<Path>>(path: P) -> Result<(Self, AppConfigData), Box<dyn std::error::Error>> {
-        let content = fs::read_to_string(path)?;
-        let mut cfg_data: AppConfigData = serde_yaml::from_str(&content)?;
+        let path_ref = path.as_ref();
+        let content = fs::read_to_string(path_ref).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "Configuration file not found: '{}' (pass --config <path> or create it)",
+                    path_ref.display()
+                )
+            } else {
+                format!("Failed to read configuration file '{}': {}", path_ref.display(), e)
+            }
+        })?;
+        let mut cfg_data: AppConfigData = serde_yaml::from_str(&content)
+            .map_err(|e| format!("Invalid YAML in configuration file '{}': {}", path_ref.display(), e))?;
         cfg_data.normalize();
         let app_cfg = Self::from_data(&cfg_data);
         Ok((app_cfg, cfg_data))
@@ -920,7 +974,7 @@ mod tests {
             rewrite_mixed_packets: true,
             forward_known_answers: false,
             web_server: Some(WebServerConfig {
-                enabled: true,
+                disabled: false,
                 host: "0.0.0.0".to_string(),
                 port: 8080,
             }),
@@ -1070,5 +1124,51 @@ mod tests {
         cfg.ssdp.as_mut().unwrap().rules[0].method = Some("M-SEARCH".to_string());
         cfg.ssdp.as_mut().unwrap().default_action = Some("bogus".to_string());
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn test_load_from_missing_file_error() {
+        let missing = "/tmp/mdns-sieve-definitely-missing-config-12345.yaml";
+        let err = AppConfig::load_from_file(missing).err().expect("should fail for missing file");
+        let msg = err.to_string();
+        assert!(msg.contains("Configuration file not found"), "unexpected message: {msg}");
+        assert!(msg.contains(missing), "expected path in message: {msg}");
+    }
+
+    #[test]
+    fn test_is_config_writable() {
+        let dir = std::env::temp_dir().join("mdns_sieve_writable_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("config.yaml");
+        fs::write(&file_path, "interfaces:\n  - eth0\n").unwrap();
+
+        assert!(is_config_writable(&file_path));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file_path, fs::Permissions::from_mode(0o444)).unwrap();
+            // Note: root ignores 0o444 DAC permissions, so only assert when not running as uid 0
+            if unsafe { libc::geteuid() } != 0 {
+                assert!(!is_config_writable(&file_path));
+            }
+            fs::set_permissions(&file_path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_minimal_yaml_defaults() {
+        let cfg = AppConfigData::from_yaml_str("interfaces:\n  - eth0\n  - wlan0\n").unwrap();
+        assert_eq!(cfg.default_action, "drop");
+        let ws = cfg.web_server.expect("web_server should default to Some");
+        assert!(!ws.disabled);
+        assert_eq!(ws.host, "0.0.0.0");
+        assert_eq!(ws.port, 8080);
+
+        let disabled_cfg = AppConfigData::from_yaml_str("web_server:\n  disabled: true\n").unwrap();
+        assert!(disabled_cfg.web_server.unwrap().disabled);
     }
 }
