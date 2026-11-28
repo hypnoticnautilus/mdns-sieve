@@ -43,14 +43,17 @@ fetch_file() {
 }
 
 TMPDIR="$(mktemp -d)"
+chmod 755 "$TMPDIR"
 cleanup() {
     rm -rf "$TMPDIR"
 }
 trap cleanup EXIT INT TERM
 
+CONFIG_PATH="/etc/mdns-sieve/config.yaml"
 echo "Installing mdns-sieve (${VERSION}-r${RELEASE}, ${ARCH}) from ${TAG}..."
 
 if [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
+    CONFIG_PATH="/etc/mdns-sieve.yaml"
     echo "Detected Alpine Linux (apk + OpenRC)."
     mkdir -p /etc/apk/keys
     fetch_file "${BASE_URL}/${KEY_FILE}" "/etc/apk/keys/${KEY_FILE}"
@@ -159,5 +162,5 @@ EOF
     fi
 fi
 
-HOST_ADDR="$(hostname 2>/dev/null || echo 'your-server')"
-echo "Web UI is available at: http://${HOST_ADDR}:8080"
+echo "Web UI is listening on http://127.0.0.1:8080 (localhost only by default)."
+echo "To access it remotely, set web_server.host in ${CONFIG_PATH} and restart mdns-sieve."

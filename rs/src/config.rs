@@ -427,10 +427,26 @@ pub struct AppConfigData {
     pub ssdp: Option<SsdpConfig>,
 }
 
+impl Default for AppConfigData {
+    fn default() -> Self {
+        Self {
+            interfaces: Vec::new(),
+            default_action: default_action_drop(),
+            rewrite_mixed_packets: false,
+            forward_known_answers: false,
+            web_server: default_web_server(),
+            tracking: None,
+            rules: Vec::new(),
+            ssdp: None,
+        }
+    }
+}
+
 impl AppConfigData {
     pub fn from_yaml_str(content: &str) -> Result<Self, String> {
-        let mut data: AppConfigData = serde_yaml::from_str(content)
-            .map_err(|e| format!("Invalid YAML configuration: {}", e))?;
+        let mut data: AppConfigData = serde_yaml::from_str::<Option<AppConfigData>>(content)
+            .map_err(|e| format!("Invalid YAML configuration: {}", e))?
+            .unwrap_or_default();
         data.normalize();
         data.validate()?;
         Ok(data)
@@ -868,9 +884,8 @@ impl AppConfig {
                 format!("Failed to read configuration file '{}': {}", path_ref.display(), e)
             }
         })?;
-        let mut cfg_data: AppConfigData = serde_yaml::from_str(&content)
-            .map_err(|e| format!("Invalid YAML in configuration file '{}': {}", path_ref.display(), e))?;
-        cfg_data.normalize();
+        let cfg_data = AppConfigData::from_yaml_str(&content)
+            .map_err(|e| format!("Configuration error in '{}': {}", path_ref.display(), e))?;
         let app_cfg = Self::from_data(&cfg_data);
         Ok((app_cfg, cfg_data))
     }
@@ -1170,5 +1185,31 @@ mod tests {
 
         let disabled_cfg = AppConfigData::from_yaml_str("web_server:\n  disabled: true\n").unwrap();
         assert!(disabled_cfg.web_server.unwrap().disabled);
+
+        // Empty and comment-only YAML documents should parse cleanly with defaults
+        for raw in ["", "   \n", "# comment only\n"] {
+            let empty_cfg = AppConfigData::from_yaml_str(raw).expect("empty/comment YAML should parse");
+            assert_eq!(empty_cfg.default_action, "drop");
+            let empty_ws = empty_cfg.web_server.expect("web_server should default to Some");
+            assert!(!empty_ws.disabled);
+            assert_eq!(empty_ws.host, "127.0.0.1");
+            assert_eq!(empty_ws.port, 8080);
+        }
+
+        // Loading a comment-only file and invalid file via AppConfig::load_from_file_with_data
+        let dir = std::env::temp_dir().join("mdns_sieve_empty_load_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let comment_cfg_path = dir.join("comment.yaml");
+        fs::write(&comment_cfg_path, "# mDNS Sieve default config\n").unwrap();
+        let (app_cfg, data) = AppConfig::load_from_file_with_data(&comment_cfg_path).unwrap();
+        assert!(!app_cfg.default_action_is_forward);
+        assert_eq!(data.default_action, "drop");
+
+        let bad_cfg_path = dir.join("invalid.yaml");
+        fs::write(&bad_cfg_path, "default_action: bogus\n").unwrap();
+        assert!(AppConfig::load_from_file_with_data(&bad_cfg_path).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

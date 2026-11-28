@@ -158,7 +158,11 @@ impl CommandServerManager {
         new_data.validate()?;
 
         let yaml_str = if let Some(ref path) = self.config_path {
-            new_data.save_to_file(path)?
+            if self.config_writable {
+                new_data.save_to_file(path)?
+            } else {
+                new_data.to_commented_yaml()?
+            }
         } else {
             new_data.to_commented_yaml()?
         };
@@ -802,5 +806,27 @@ mod tests {
         let commit = resp["commit"].as_str().expect("commit string");
         assert!(version.contains("-r"), "expected -r<rev> in version, got {version}");
         assert!(!commit.is_empty() && commit != "rust-port", "unexpected commit: {commit}");
+    }
+
+    #[test]
+    fn test_apply_updated_config_read_only_hot_reloads_in_memory() {
+        let mut mgr = CommandServerManager::new(None, None, vec!["eth0".to_string()]);
+        let initial_data = AppConfigData::default();
+        let initial_app_cfg = Arc::new(AppConfig::from_data(&initial_data));
+        let (tx, rx) = tokio::sync::watch::channel(initial_app_cfg);
+        mgr.set_config_context(
+            "/nonexistent-readonly-dir/config.yaml".to_string(),
+            initial_data,
+            tx,
+        );
+        assert!(!mgr.config_writable);
+
+        let mut updated = AppConfigData::default();
+        updated.interfaces = vec!["eth0".to_string(), "wlan0".to_string()];
+        let (saved_cfg, _yaml, _restart) = mgr
+            .apply_updated_config(updated)
+            .expect("read-only config should still hot-reload in memory");
+        assert_eq!(saved_cfg.interfaces, vec!["eth0".to_string(), "wlan0".to_string()]);
+        assert!(rx.has_changed().unwrap());
     }
 }

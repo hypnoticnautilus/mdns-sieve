@@ -78,7 +78,6 @@ for pkg_fmt in deb rpm; do
         -e "NFPM_ARCH=${NFPM_ARCH}" \
         -e "NFPM_VERSION=${NFPM_VERSION}" \
         -e "NFPM_RELEASE=${NFPM_RELEASE}" \
-        -e "NFPM_BINARY=/tmp/mdns-sieve-bin" \
         -v "$PROJECT_DIR:/work:ro" \
         -v "$ABS_BINARY:/tmp/mdns-sieve-bin:ro" \
         -v "$ABS_OUTPUT_DIR:/output" \

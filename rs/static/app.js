@@ -2432,8 +2432,10 @@ async function saveAndApplyConfig() {
 
     renderConfigView();
     showConfigFeedback(
-      'success',
-      `Configuration saved to ${configFilePath} (backup written to ${configFilePath}.bak) and hot-reloaded in memory.`
+      configWritable ? 'success' : 'warning',
+      configWritable
+        ? `Configuration saved to ${configFilePath} (backup written to ${configFilePath}.bak) and hot-reloaded in memory.`
+        : `Configuration hot-reloaded in memory (not saved to ${configFilePath} because the file is not writable).`
     );
     refreshData();
   } catch (err) {
@@ -2672,8 +2674,10 @@ async function saveYamlDirectlyFromModal() {
     toggleModal('yamlModal', false);
     renderConfigView();
     showConfigFeedback(
-      'success',
-      `YAML configuration validated, saved to ${configFilePath}, and hot-reloaded in memory.`
+      configWritable ? 'success' : 'warning',
+      configWritable
+        ? `YAML configuration validated, saved to ${configFilePath}, and hot-reloaded in memory.`
+        : `YAML configuration validated and hot-reloaded in memory (not saved to ${configFilePath} because the file is not writable).`
     );
     refreshData();
   } catch (err) {

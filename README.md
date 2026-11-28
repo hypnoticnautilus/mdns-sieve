@@ -152,7 +152,7 @@ sudo setcap cap_net_raw+ep /usr/local/bin/mdns-sieve
 ---
 
 ### 4. Access the Web GUI
-Open `http://<your-server>:8080` (or your configured `host:port`) in your browser to select network interfaces, create filtering rules, and inspect live traffic.
+By default, the Web GUI listens on `http://127.0.0.1:8080` (localhost only). Open `http://127.0.0.1:8080` locally (or via SSH port forwarding, e.g. `ssh -L 8080:127.0.0.1:8080 user@<your-server>`), or set `web_server.host` and restart `mdns-sieve` to connect directly at `http://<your-server>:<port>`.
 
 ---
 
