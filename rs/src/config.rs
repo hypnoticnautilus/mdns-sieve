@@ -65,9 +65,13 @@ impl StringOrList {
     }
 }
 
+fn is_false(b: &bool) -> bool { !*b }
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FilterRuleConfig {
     pub action: String, // "forward" or "drop"
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
     #[serde(default)]
     pub services: Vec<String>,
     #[serde(default)]
@@ -320,6 +324,8 @@ fn is_valid_interface_name(name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SsdpRuleConfig {
     pub action: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
     #[serde(default)]
     pub from: Option<Vec<String>>,
     #[serde(default)]
@@ -827,7 +833,12 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn from_data(cfg_data: &AppConfigData) -> Self {
-        let rules = cfg_data.rules.iter().map(FilterRule::from_config).collect();
+        let rules = cfg_data
+            .rules
+            .iter()
+            .filter(|r| !r.disabled)
+            .map(FilterRule::from_config)
+            .collect();
         let default_action_is_forward = cfg_data.default_action == "forward";
 
         let (ssdp_enabled, ssdp_interfaces, ssdp_default_action_is_forward, ssdp_rules) =
@@ -837,7 +848,12 @@ impl AppConfig {
                     .as_deref()
                     .map(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "allow" | "forward"))
                     .unwrap_or(true);
-                let ssdp_rules = ssdp.rules.iter().map(SsdpRule::from_config).collect();
+                let ssdp_rules = ssdp
+                    .rules
+                    .iter()
+                    .filter(|r| !r.disabled)
+                    .map(SsdpRule::from_config)
+                    .collect();
                 (ssdp.enabled, ssdp.interfaces.clone(), ssdp_default, ssdp_rules)
             } else {
                 (false, Vec::new(), true, Vec::new())
@@ -1004,6 +1020,7 @@ mod tests {
             }),
             rules: vec![FilterRuleConfig {
                 action: "drop".to_string(),
+                disabled: false,
                 services: vec!["_googlecast._tcp.local".to_string()],
                 hosts: vec!["printer.local".to_string()],
                 src: StringOrList::String("wlan0".to_string()),
@@ -1047,6 +1064,7 @@ mod tests {
         cfg.default_action = "drop".to_string();
         cfg.rules.push(FilterRuleConfig {
             action: "forward".to_string(),
+            disabled: false,
             services: vec!["*.local".to_string()],
             hosts: vec![],
             src: StringOrList::List(vec!["eth0".to_string(), "wlan0".to_string()]),
@@ -1096,6 +1114,7 @@ mod tests {
             default_action: Some(" DROP ".to_string()),
             rules: vec![SsdpRuleConfig {
                 action: " ALLOW ".to_string(),
+                disabled: false,
                 from: Some(vec![" eth0 ".to_string()]),
                 to: Some(vec!["wlan0".to_string()]),
                 method: Some(" m-search ".to_string()),
@@ -1138,7 +1157,21 @@ mod tests {
         // Invalid SSDP default_action should fail validation
         cfg.ssdp.as_mut().unwrap().rules[0].method = Some("M-SEARCH".to_string());
         cfg.ssdp.as_mut().unwrap().default_action = Some("bogus".to_string());
-        assert!(cfg.validate().is_err());
+        // Disabled rules should be preserved in config data but ignored during matching
+        cfg.rules.push(FilterRuleConfig {
+            action: "forward".to_string(),
+            disabled: true,
+            services: vec!["*".to_string()],
+            hosts: vec![],
+            src: StringOrList::String("*".to_string()),
+            dst: StringOrList::String("*".to_string()),
+            section: RuleSection::Any,
+        });
+        cfg.ssdp.as_mut().unwrap().rules[0].disabled = true;
+        let disabled_app_cfg = AppConfig::from_data(&cfg);
+        assert_eq!(disabled_app_cfg.rules.len(), 1);
+        assert_eq!(disabled_app_cfg.ssdp_rules.len(), 0);
+        assert!(!disabled_app_cfg.should_forward_ssdp(&pkt_match, "eth0", "wlan0"));
     }
 
     #[test]

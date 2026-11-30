@@ -44,9 +44,9 @@ Automated testing, cross-compilation, and packaging workflows are defined in `.g
 
 ### Command API & Embedded GUI
 - The daemon features an embedded web server running on `axum` (`rs/src/server.rs`) which exposes both the JSON API and the dashboard GUI.
-- `/api/stats`: Returns aggregated global packet counts (`total`, `forwarded`, `partially_forwarded`, `dropped`), configured interfaces, daemon version, and commit information.
-- `/api/history`: Returns paginated message history with per-question and per-resource-record items, supporting filters for query name, response name/rdata, source IP, ingress interface, destination interface, disposition, packet type, and time range.
-- `/api/ssdp/history`: Returns paginated SSDP message history (`items`, `total`, `page`, `limit`, `total_pages`, `interfaces`), supporting filters for `content_search` (`st`/`usn`), `src_ip`, `src_interface`, `dst_interface`, `disposition`, `method`, and time range.
-- `/api/clear` (POST): Resets statistics. Passing a JSON payload `{"clear_tracking": true}` will also purge all message history database tables and active memory buffers.
+- `/api/stats`: Returns aggregated global packet counts for mDNS (`data`) and SSDP (`ssdp`, plus `ssdp_enabled`) (`total`, `forwarded`, `partially_forwarded`, `dropped`), configured interfaces, daemon version, and commit information.
+- `/api/history`: Returns paginated message history with per-question and per-resource-record items, supporting comma-separated multi-select filters for ingress interface, destination interface, disposition, and packet type, plus query/response/content search, source IP, and time range.
+- `/api/ssdp/history`: Returns paginated SSDP message history (`items`, `total`, `page`, `limit`, `total_pages`, `interfaces`), supporting `content_search` (`st`/`usn`), `src_ip`, comma-separated multi-select filters for `src_interface`, `dst_interface`, `disposition`, and `method`, and time range.
+- `/api/clear` (POST): Resets both mDNS and SSDP statistics. Passing a JSON payload `{"clear_tracking": true}` will also purge all message history database tables and active memory buffers.
 - `/api/config` (GET / POST): Reads or updates the active daemon configuration (`AppConfigData` or raw YAML, returning `config_writable` and `bound_web_server`). When writable, writes an atomic `.bak` backup before saving to the YAML file; when read-only (`config_writable: false`), hot-reloads in memory without writing to disk. Updates are broadcast to `Reflector`, `SsdpReflector`, and `CommandServerManager` via a `tokio::sync::watch` channel.
 - `/api/interfaces` (GET): Scans `/sys/class/net` for system network interfaces and operational states (`up`/`down`) alongside currently configured interfaces.

@@ -349,23 +349,29 @@ async fn record_ssdp_async(
     forwarded_interfaces: Vec<String>,
     dropped_interfaces: Vec<String>,
 ) {
-    let db_opt = {
-        let mgr = server_mgr.lock().await;
-        mgr.db_manager.clone()
+    let (db_opt, flush_task) = {
+        let mut mgr = server_mgr.lock().await;
+        let flush_task = mgr.record_ssdp_stats(disposition);
+        (mgr.db_manager.clone(), flush_task)
     };
-    if let Some(db) = db_opt {
+    if db_opt.is_some() || flush_task.is_some() {
         let _ = tokio::task::spawn_blocking(move || {
-            db.record_ssdp_message(
-                &src_ip,
-                &src_interface,
-                &method,
-                st.as_deref(),
-                usn.as_deref(),
-                location.as_deref(),
-                disposition,
-                &forwarded_interfaces,
-                &dropped_interfaces,
-            );
+            if let Some(db) = db_opt {
+                db.record_ssdp_message(
+                    &src_ip,
+                    &src_interface,
+                    &method,
+                    st.as_deref(),
+                    usn.as_deref(),
+                    location.as_deref(),
+                    disposition,
+                    &forwarded_interfaces,
+                    &dropped_interfaces,
+                );
+            }
+            if let Some(task) = flush_task {
+                task.execute();
+            }
         })
         .await;
     }
