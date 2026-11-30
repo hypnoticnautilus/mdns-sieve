@@ -32,6 +32,13 @@ impl Default for StringOrList {
 }
 
 impl StringOrList {
+    pub fn as_vec(&self) -> Vec<String> {
+        match self {
+            StringOrList::String(s) => vec![s.clone()],
+            StringOrList::List(list) => list.clone(),
+        }
+    }
+
     pub fn normalized(&self) -> Self {
         match self {
             StringOrList::String(s) => {
@@ -67,11 +74,20 @@ impl StringOrList {
 
 fn is_false(b: &bool) -> bool { !*b }
 
+fn normalize_optional_text(opt: &Option<String>) -> Option<String> {
+    opt.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FilterRuleConfig {
     pub action: String, // "forward" or "drop"
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default)]
     pub services: Vec<String>,
     #[serde(default)]
@@ -326,12 +342,14 @@ pub struct SsdpRuleConfig {
     pub action: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default)]
     pub from: Option<Vec<String>>,
     #[serde(default)]
     pub to: Option<Vec<String>>,
-    #[serde(default)]
-    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<StringOrList>,
     #[serde(default)]
     pub st: Option<String>,
     #[serde(default)]
@@ -343,9 +361,28 @@ pub struct SsdpRule {
     pub is_allow: bool,
     pub from: Option<Vec<String>>,
     pub to: Option<Vec<String>>,
-    pub method: Option<String>,
+    pub methods: Option<Vec<String>>,
     pub st_regex: Option<Regex>,
     pub usn_regex: Option<Regex>,
+}
+
+fn normalize_ssdp_method_list(method: &Option<StringOrList>) -> Option<Vec<String>> {
+    let items = method.as_ref()?.as_vec();
+    let mut cleaned = Vec::new();
+    for item in items {
+        let m = item.trim().to_ascii_uppercase();
+        if m == "*" {
+            return None;
+        }
+        if !m.is_empty() && !cleaned.iter().any(|x: &String| x == &m) {
+            cleaned.push(m);
+        }
+    }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 impl SsdpRule {
@@ -361,7 +398,7 @@ impl SsdpRule {
             is_allow,
             from: cfg.from.clone(),
             to: cfg.to.clone(),
-            method: cfg.method.as_ref().map(|m| m.trim().to_ascii_uppercase()),
+            methods: normalize_ssdp_method_list(&cfg.method),
             st_regex,
             usn_regex,
         }
@@ -378,8 +415,8 @@ impl SsdpRule {
                 return false;
             }
         }
-        if let Some(ref method) = self.method {
-            if method != "*" && method != pkt.method.as_str() {
+        if let Some(ref methods) = self.methods {
+            if !methods.iter().any(|m| m == "*" || m == pkt.method.as_str()) {
                 return false;
             }
         }
@@ -489,6 +526,7 @@ impl AppConfigData {
 
         for rule in &mut self.rules {
             rule.action = rule.action.trim().to_lowercase();
+            rule.description = normalize_optional_text(&rule.description);
             rule.src = rule.src.normalized();
             rule.dst = rule.dst.normalized();
             rule.services = rule.services.iter()
@@ -532,23 +570,18 @@ impl AppConfigData {
 
             for rule in &mut ssdp.rules {
                 rule.action = rule.action.trim().to_lowercase();
+                rule.description = normalize_optional_text(&rule.description);
                 rule.from = clean_opt_list(&rule.from);
                 rule.to = clean_opt_list(&rule.to);
-                rule.method = rule
-                    .method
-                    .as_deref()
-                    .map(|s| s.trim().to_ascii_uppercase())
-                    .filter(|s| !s.is_empty());
-                rule.st = rule
-                    .st
-                    .as_deref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                rule.usn = rule
-                    .usn
-                    .as_deref()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                rule.method = normalize_ssdp_method_list(&rule.method).map(|methods| {
+                    if methods.len() == 1 {
+                        StringOrList::String(methods.into_iter().next().unwrap())
+                    } else {
+                        StringOrList::List(methods)
+                    }
+                });
+                rule.st = normalize_optional_text(&rule.st);
+                rule.usn = normalize_optional_text(&rule.usn);
             }
         }
     }
@@ -639,12 +672,15 @@ impl AppConfigData {
                         rule_num, rule.action
                     ));
                 }
-                if let Some(ref m) = rule.method {
-                    if !matches!(m.as_str(), "*" | "M-SEARCH" | "NOTIFY" | "RESPONSE") {
-                        return Err(format!(
-                            "SSDP Rule #{}: method must be 'M-SEARCH', 'NOTIFY', 'RESPONSE', or '*', got '{}'",
-                            rule_num, m
-                        ));
+                if let Some(ref method_sol) = rule.method {
+                    for m in method_sol.as_vec() {
+                        let upper = m.trim().to_ascii_uppercase();
+                        if !matches!(upper.as_str(), "*" | "M-SEARCH" | "NOTIFY" | "RESPONSE") {
+                            return Err(format!(
+                                "SSDP Rule #{}: method must be 'M-SEARCH', 'NOTIFY', 'RESPONSE', or '*', got '{}'",
+                                rule_num, m
+                            ));
+                        }
                     }
                 }
                 for (label, list_opt) in [("from", &rule.from), ("to", &rule.to)] {
@@ -1021,6 +1057,7 @@ mod tests {
             rules: vec![FilterRuleConfig {
                 action: "drop".to_string(),
                 disabled: false,
+                description: Some("  Drop Cast from WLAN  ".to_string()),
                 services: vec!["_googlecast._tcp.local".to_string()],
                 hosts: vec!["printer.local".to_string()],
                 src: StringOrList::String("wlan0".to_string()),
@@ -1059,12 +1096,14 @@ mod tests {
         assert!(path.exists());
         assert!(!bak_path.exists());
         assert!(yaml1.contains("# mdns-sieve Configuration File"));
+        assert!(yaml1.contains("description: Drop Cast from WLAN"));
 
         // Modify and save again -> .bak should be created with previous contents
         cfg.default_action = "drop".to_string();
         cfg.rules.push(FilterRuleConfig {
             action: "forward".to_string(),
             disabled: false,
+            description: None,
             services: vec!["*.local".to_string()],
             hosts: vec![],
             src: StringOrList::List(vec!["eth0".to_string(), "wlan0".to_string()]),
@@ -1077,6 +1116,7 @@ mod tests {
         assert_eq!(bak_content, yaml1);
 
         let (_, loaded_data) = AppConfig::load_from_file_with_data(&path).expect("Should reload cleanly");
+        cfg.normalize();
         assert_eq!(loaded_data, cfg);
         let loaded_app_cfg = AppConfig::load_from_file(&path).expect("load_from_file should succeed");
         assert_eq!(loaded_app_cfg.rules.len(), 2);
@@ -1115,9 +1155,10 @@ mod tests {
             rules: vec![SsdpRuleConfig {
                 action: " ALLOW ".to_string(),
                 disabled: false,
+                description: Some("  Allow UPnP discovery  ".to_string()),
                 from: Some(vec![" eth0 ".to_string()]),
                 to: Some(vec!["wlan0".to_string()]),
-                method: Some(" m-search ".to_string()),
+                method: Some(StringOrList::List(vec![" m-search ".to_string(), "NOTIFY".to_string(), "m-search".to_string()])),
                 st: Some(" urn:schemas-upnp-org:* ".to_string()),
                 usn: None,
             }],
@@ -1129,7 +1170,11 @@ mod tests {
         assert_eq!(ssdp.interfaces, vec!["eth0".to_string(), "wlan0".to_string()]);
         assert_eq!(ssdp.default_action.as_deref(), Some("drop"));
         assert_eq!(ssdp.rules[0].action, "allow");
-        assert_eq!(ssdp.rules[0].method.as_deref(), Some("M-SEARCH"));
+        assert_eq!(ssdp.rules[0].description.as_deref(), Some("Allow UPnP discovery"));
+        assert_eq!(
+            ssdp.rules[0].method,
+            Some(StringOrList::List(vec!["M-SEARCH".to_string(), "NOTIFY".to_string()]))
+        );
         assert_eq!(ssdp.rules[0].st.as_deref(), Some("urn:schemas-upnp-org:*"));
 
         let app_cfg = AppConfig::from_data(&cfg);
@@ -1147,20 +1192,64 @@ mod tests {
             mx: Some(3),
             man: None,
         };
+        let pkt_notify = crate::ssdp::SsdpPacket {
+            method: crate::ssdp::SsdpMethod::Notify,
+            st: None,
+            nt: Some("urn:schemas-upnp-org:device:MediaRenderer:1".to_string()),
+            nts: Some("ssdp:alive".to_string()),
+            usn: None,
+            location: None,
+            server: None,
+            mx: None,
+            man: None,
+        };
+        let pkt_response = crate::ssdp::SsdpPacket {
+            method: crate::ssdp::SsdpMethod::Response,
+            st: Some("urn:schemas-upnp-org:device:MediaRenderer:1".to_string()),
+            nt: None,
+            nts: None,
+            usn: None,
+            location: None,
+            server: None,
+            mx: None,
+            man: None,
+        };
         assert!(app_cfg.should_forward_ssdp(&pkt_match, "eth0", "wlan0"));
+        assert!(app_cfg.should_forward_ssdp(&pkt_notify, "eth0", "wlan0"));
+        assert!(!app_cfg.should_forward_ssdp(&pkt_response, "eth0", "wlan0"));
         assert!(!app_cfg.should_forward_ssdp(&pkt_match, "wlan0", "eth0"));
 
+        // Wildcard method normalizes to None (match all methods)
+        cfg.ssdp.as_mut().unwrap().rules[0].method = Some(StringOrList::List(vec![
+            "M-SEARCH".to_string(),
+            "*".to_string(),
+        ]));
+        cfg.normalize();
+        assert_eq!(cfg.ssdp.as_ref().unwrap().rules[0].method, None);
+
+        // Single method String variant still works cleanly
+        cfg.ssdp.as_mut().unwrap().rules[0].method = Some(StringOrList::String("response".to_string()));
+        cfg.normalize();
+        assert_eq!(
+            cfg.ssdp.as_ref().unwrap().rules[0].method,
+            Some(StringOrList::String("RESPONSE".to_string()))
+        );
+
         // Invalid SSDP method should fail validation
-        cfg.ssdp.as_mut().unwrap().rules[0].method = Some("INVALID".to_string());
+        cfg.ssdp.as_mut().unwrap().rules[0].method = Some(StringOrList::List(vec![
+            "M-SEARCH".to_string(),
+            "INVALID".to_string(),
+        ]));
         assert!(cfg.validate().is_err());
 
         // Invalid SSDP default_action should fail validation
-        cfg.ssdp.as_mut().unwrap().rules[0].method = Some("M-SEARCH".to_string());
+        cfg.ssdp.as_mut().unwrap().rules[0].method = Some(StringOrList::String("M-SEARCH".to_string()));
         cfg.ssdp.as_mut().unwrap().default_action = Some("bogus".to_string());
         // Disabled rules should be preserved in config data but ignored during matching
         cfg.rules.push(FilterRuleConfig {
             action: "forward".to_string(),
             disabled: true,
+            description: None,
             services: vec!["*".to_string()],
             hosts: vec![],
             src: StringOrList::String("*".to_string()),

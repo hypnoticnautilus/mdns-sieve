@@ -766,6 +766,7 @@ mod tests {
         updated_data.rules.push(FilterRuleConfig {
             action: "forward".to_string(),
             disabled: false,
+            description: None,
             services: vec!["_airplay._tcp.local".to_string()],
             hosts: vec![],
             src: StringOrList::String("eth0".to_string()),

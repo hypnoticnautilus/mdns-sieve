@@ -211,10 +211,16 @@
               <i data-lucide="monitor" class="search-icon"></i>
               <input type="text" id="ssdpSrcIpFilter" placeholder="Filter by source IP (e.g. 192.168.1.50)..." onkeydown="if(event.key==='Enter') loadSsdpHistory(1)">
             </div>
-            <button onclick="loadSsdpHistory(1)" class="btn btn-primary">
-              <i data-lucide="search"></i>
-              <span>Search</span>
-            </button>
+            <div class="history-search-actions">
+              <button type="button" onclick="loadSsdpHistory(1)" class="btn btn-primary">
+                <i data-lucide="search"></i>
+                <span>Search</span>
+              </button>
+              <button type="button" onclick="resetSsdpHistoryFilters()" class="btn btn-secondary" title="Clear all SSDP filters">
+                <i data-lucide="rotate-ccw"></i>
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
 
           <!-- Multi-Select Dropdown Row (ordered to match table columns, Time Range at far right) -->
@@ -328,10 +334,16 @@
               <i data-lucide="monitor" class="search-icon"></i>
               <input type="text" id="historySrcIpFilter" placeholder="Filter by source IP (e.g. 192.168.1.50)..." onkeydown="if(event.key==='Enter') loadHistoryData(1)">
             </div>
-            <button onclick="loadHistoryData(1)" class="btn btn-primary">
-              <i data-lucide="search"></i>
-              <span>Search</span>
-            </button>
+            <div class="history-search-actions">
+              <button type="button" onclick="loadHistoryData(1)" class="btn btn-primary">
+                <i data-lucide="search"></i>
+                <span>Search</span>
+              </button>
+              <button type="button" onclick="resetHistoryFilters()" class="btn btn-secondary" title="Clear all mDNS filters">
+                <i data-lucide="rotate-ccw"></i>
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
 
           <!-- Multi-Select Dropdown Row (ordered to match table columns, Time Range at far right) -->
@@ -479,51 +491,23 @@
 
       <!-- Full-Width Settings Sections -->
       <div class="config-sections-stack">
-        <!-- Section 1: Network Interfaces -->
+        <!-- Section 1: mDNS Reflector & Filtering Rules -->
         <section class="dashboard-card config-card">
           <div class="card-header config-card-header">
             <div>
-              <h2>Network Interfaces</h2>
-              <span class="card-subtitle">Physical or virtual interfaces bound for mDNS multicast reflection</span>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <h2>mDNS Reflector (224.0.0.251:5353)</h2>
+                <span id="configRulesCountBadge" class="badge">0 rules</span>
+              </div>
+              <span class="card-subtitle">Reflect and filter mDNS queries and responses across interfaces</span>
             </div>
-            <button onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
+            <button type="button" onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
               <i data-lucide="refresh-cw"></i>
             </button>
           </div>
           <div class="config-card-body">
             <div class="config-field-block">
-              <label class="config-label">Detected System Interfaces</label>
-              <p class="help-text" style="margin-bottom: 10px;">Click an interface chip to toggle whether mDNS Sieve listens and reflects on it.</p>
-              <div id="detectedInterfacesContainer" class="iface-chips-wrap">
-                <span class="help-text">Scanning system interfaces...</span>
-              </div>
-            </div>
-
-            <div class="config-field-block" style="margin-top: 18px;">
-              <label class="config-label">Active Configured Interfaces</label>
-              <div id="activeInterfacesContainer" class="iface-chips-wrap" style="margin-bottom: 10px;"></div>
-              <div class="custom-iface-input-row">
-                <input type="text" id="customInterfaceInput" class="config-input" placeholder="Add custom interface (e.g. br0, eth0.10, wlan1)..." onkeydown="if(event.key==='Enter'){event.preventDefault(); addCustomInterface();}">
-                <button onclick="addCustomInterface()" class="btn btn-secondary">
-                  <i data-lucide="plus"></i>
-                  <span>Add</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Section 2: Global Routing Policy -->
-        <section class="dashboard-card config-card">
-          <div class="card-header config-card-header">
-            <div>
-              <h2>Global Routing Policy</h2>
-              <span class="card-subtitle">Default fallback disposition and packet rewriting behavior</span>
-            </div>
-          </div>
-          <div class="config-card-body">
-            <div class="config-field-block">
-              <label class="config-label">Default Fallback Action (When No Rules Match)</label>
+              <label class="config-label">mDNS Default Action (When No Rules Match)</label>
               <div class="segmented-action-group">
                 <button type="button" id="btnDefaultForward" class="seg-action-btn forward active" onclick="setConfigDefaultAction('forward')">
                   <i data-lucide="check-circle"></i>
@@ -540,6 +524,14 @@
                   </div>
                 </button>
               </div>
+            </div>
+
+            <div class="config-field-block" style="margin-bottom: 18px;">
+              <label class="config-label">mDNS Interfaces</label>
+              <div id="cfgMdnsInterfacesContainer" class="iface-chips-wrap">
+                <span class="help-text">Scanning system interfaces...</span>
+              </div>
+              <p class="help-text">Select at least two interfaces to reflect mDNS packets between networks.</p>
             </div>
 
             <div class="config-toggle-list">
@@ -565,32 +557,24 @@
                 </label>
               </div>
             </div>
-          </div>
-        </section>
 
-        <!-- Section 3: mDNS Filtering Rules Builder -->
-        <section class="dashboard-card config-card">
-          <div class="card-header config-card-header">
-            <div>
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <h2>mDNS Filtering Rules</h2>
-                <span id="configRulesCountBadge" class="badge">0 rules</span>
+            <div class="config-subsection">
+              <div class="config-subsection-header">
+                <div>
+                  <h3>mDNS Filtering Rules</h3>
+                  <span class="card-subtitle" style="margin-top: 2px;">Processed in order from top to bottom — the first matching enabled rule wins. Drag rules by the handle or use arrow buttons to reorder.</span>
+                </div>
+                <button type="button" onclick="addConfigRule()" class="btn btn-primary">
+                  <i data-lucide="plus"></i>
+                  <span>Add Rule</span>
+                </button>
               </div>
-              <span class="card-subtitle">Processed in order from top to bottom — the first matching enabled rule wins. Drag rules by the handle or use arrow buttons to reorder.</span>
+              <div id="configRulesList" class="rules-list-container"></div>
             </div>
-            <div style="display: flex; gap: 8px;">
-              <button onclick="addConfigRule()" class="btn btn-primary">
-                <i data-lucide="plus"></i>
-                <span>Add Rule</span>
-              </button>
-            </div>
-          </div>
-          <div class="config-card-body">
-            <div id="configRulesList" class="rules-list-container"></div>
           </div>
         </section>
 
-        <!-- Section 4: SSDP Reflector & Filtering Rules -->
+        <!-- Section 2: SSDP Reflector & Filtering Rules -->
         <section class="dashboard-card config-card">
           <div class="card-header config-card-header">
             <div>
@@ -606,26 +590,36 @@
             </label>
           </div>
           <div class="config-card-body">
-            <div class="config-form-grid">
-              <div class="form-group">
-                <label for="cfgSsdpDefaultAction">SSDP Default Action</label>
-                <select id="cfgSsdpDefaultAction" class="config-input" onchange="onSsdpConfigChange()">
-                  <option value="forward">Forward (allow unmatched)</option>
-                  <option value="drop">Drop (deny unmatched)</option>
-                </select>
-                <p class="help-text">Action taken when no enabled SSDP rule matches a packet.</p>
-              </div>
-              <div class="form-group">
-                <label>SSDP Interfaces</label>
-                <div id="cfgSsdpInterfacesContainer" class="iface-chips-wrap"></div>
-                <p class="help-text">Select at least two interfaces to reflect SSDP traffic between them.</p>
+            <div class="config-field-block">
+              <label class="config-label">SSDP Default Action (When No Rules Match)</label>
+              <div class="segmented-action-group">
+                <button type="button" id="btnSsdpDefaultForward" class="seg-action-btn forward active" onclick="setSsdpDefaultAction('forward')">
+                  <i data-lucide="check-circle"></i>
+                  <div>
+                    <div class="seg-title">Forward by Default</div>
+                    <div class="seg-desc">Allow SSDP packets unless matched by a Deny rule</div>
+                  </div>
+                </button>
+                <button type="button" id="btnSsdpDefaultDrop" class="seg-action-btn drop" onclick="setSsdpDefaultAction('drop')">
+                  <i data-lucide="shield-off"></i>
+                  <div>
+                    <div class="seg-title">Drop by Default</div>
+                    <div class="seg-desc">Block SSDP traffic unless matched by an Allow rule</div>
+                  </div>
+                </button>
               </div>
             </div>
 
-            <div style="margin-top: 20px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+            <div class="config-field-block">
+              <label class="config-label">SSDP Interfaces</label>
+              <div id="cfgSsdpInterfacesContainer" class="iface-chips-wrap"></div>
+              <p class="help-text">Select at least two interfaces to reflect SSDP traffic between them.</p>
+            </div>
+
+            <div class="config-subsection">
+              <div class="config-subsection-header">
                 <div>
-                  <h3 style="margin: 0; font-size: 14px;">SSDP Filtering Rules</h3>
+                  <h3>SSDP Filtering Rules</h3>
                   <span class="card-subtitle" style="margin-top: 2px;">Processed in order from top to bottom — the first matching enabled rule wins.</span>
                 </div>
                 <button type="button" class="btn btn-primary" onclick="addSsdpRule()">

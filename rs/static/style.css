@@ -1219,6 +1219,12 @@ td:hover .copy-name-btn {
   align-items: center;
 }
 
+.history-search-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 1024px) {
   .history-search-grid {
     grid-template-columns: 1fr 1fr;
@@ -1900,6 +1906,26 @@ td:hover .copy-name-btn {
 
 .config-card-body {
   padding: 20px 24px;
+}
+
+.config-subsection {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-color);
+}
+
+.config-subsection-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.config-subsection-header h3 {
+  margin: 0;
+  font-size: 14px;
 }
 
 .config-field-block {

@@ -373,6 +373,56 @@ function getMultiSelectCsv(containerId) {
   return Array.from(entry.selected).join(',');
 }
 
+function clearMultiSelect(containerId) {
+  const entry = multiSelectRegistry[containerId];
+  if (!entry) return;
+  entry.selected.clear();
+  entry.open = false;
+  renderMultiSelect(containerId);
+}
+
+function resetHistoryFiltersView({ inputIds, multiIds, presetId, customRowId, fromId, toId, loader }) {
+  inputIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  multiIds.forEach(clearMultiSelect);
+
+  const presetEl = document.getElementById(presetId);
+  if (presetEl) presetEl.value = '7d';
+  const fromEl = document.getElementById(fromId);
+  if (fromEl) fromEl.value = '';
+  const toEl = document.getElementById(toId);
+  if (toEl) toEl.value = '';
+  document.getElementById(customRowId)?.classList.add('hidden');
+
+  loader(1);
+}
+
+function resetSsdpHistoryFilters() {
+  resetHistoryFiltersView({
+    inputIds: ['ssdpContentSearch', 'ssdpSrcIpFilter'],
+    multiIds: ['ssdpDispositionMulti', 'ssdpInterfaceMulti', 'ssdpDstInterfaceMulti', 'ssdpMethodMulti'],
+    presetId: 'ssdpTimePreset',
+    customRowId: 'ssdpCustomTimeRow',
+    fromId: 'ssdpTimeFrom',
+    toId: 'ssdpTimeTo',
+    loader: loadSsdpHistory,
+  });
+}
+
+function resetHistoryFilters() {
+  resetHistoryFiltersView({
+    inputIds: ['historyContentSearch', 'historySrcIpFilter'],
+    multiIds: ['historyDispositionMulti', 'historyInterfaceMulti', 'historyDstInterfaceMulti', 'historyTypeMulti'],
+    presetId: 'historyTimePreset',
+    customRowId: 'historyCustomTimeRow',
+    fromId: 'historyTimeFrom',
+    toId: 'historyTimeTo',
+    loader: loadHistoryData,
+  });
+}
+
 function closeAllMultiSelects(exceptId = null) {
   Object.keys(multiSelectRegistry).forEach(id => {
     if (id !== exceptId && multiSelectRegistry[id].open) {
@@ -637,7 +687,7 @@ function createStackedChart(canvasId) {
           data: [],
           fill: true,
           stack: 'dispositions',
-          tension: 0.3,
+          tension: 0,
         },
         {
           label: 'Partially Forwarded',
@@ -649,7 +699,7 @@ function createStackedChart(canvasId) {
           data: [],
           fill: true,
           stack: 'dispositions',
-          tension: 0.3,
+          tension: 0,
         },
         {
           label: 'Dropped',
@@ -661,7 +711,7 @@ function createStackedChart(canvasId) {
           data: [],
           fill: true,
           stack: 'dispositions',
-          tension: 0.3,
+          tension: 0,
         },
       ],
     },
@@ -1641,11 +1691,37 @@ function serializeEndpointValue(list) {
   return arr;
 }
 
+function normalizeOptionalDescription(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeSsdpMethodArray(val) {
+  if (!val) return [];
+  const items = Array.isArray(val) ? val : [val];
+  const cleaned = [];
+  for (const item of items) {
+    const m = String(item || '').trim().toUpperCase();
+    if (m === '*') return [];
+    if (m && !cleaned.includes(m)) cleaned.push(m);
+  }
+  return cleaned;
+}
+
+function serializeSsdpMethodValue(val) {
+  const arr = normalizeSsdpMethodArray(val);
+  if (arr.length === 0) return null;
+  if (arr.length === 1) return arr[0];
+  return arr;
+}
+
 function normalizeSsdpRuleItem(r) {
   if (!r || typeof r !== 'object') {
     return {
       action: 'allow',
       disabled: false,
+      description: null,
       method: null,
       from: null,
       to: null,
@@ -1655,7 +1731,8 @@ function normalizeSsdpRuleItem(r) {
   }
   const rawAction = String(r.action || 'allow').trim().toLowerCase();
   const action = (rawAction === 'deny' || rawAction === 'drop') ? 'deny' : 'allow';
-  const method = r.method ? String(r.method).trim().toUpperCase() : null;
+  const description = normalizeOptionalDescription(r.description);
+  const method = serializeSsdpMethodValue(r.method);
   const from = Array.isArray(r.from) ? r.from.map(s => String(s).trim()).filter(Boolean) : null;
   const to = Array.isArray(r.to) ? r.to.map(s => String(s).trim()).filter(Boolean) : null;
   const st = r.st ? String(r.st).trim() : null;
@@ -1663,7 +1740,8 @@ function normalizeSsdpRuleItem(r) {
   return {
     action,
     disabled: Boolean(r.disabled),
-    method: method || null,
+    description,
+    method,
     from: from && from.length > 0 && !from.includes('*') ? Array.from(new Set(from)) : null,
     to: to && to.length > 0 && !to.includes('*') ? Array.from(new Set(to)) : null,
     st: st || null,
@@ -1676,6 +1754,7 @@ function normalizeRuleItem(r) {
     return {
       action: 'forward',
       disabled: false,
+      description: null,
       section: 'any',
       src: '*',
       dst: '*',
@@ -1684,6 +1763,7 @@ function normalizeRuleItem(r) {
     };
   }
   const action = String(r.action || 'forward').toLowerCase() === 'drop' ? 'drop' : 'forward';
+  const description = normalizeOptionalDescription(r.description);
   const rawSec = String(r.section || 'any').toLowerCase();
   const section = (rawSec === 'questions' || rawSec === 'answers') ? rawSec : 'any';
   const services = Array.isArray(r.services) ? r.services.map(s => String(s).trim()).filter(Boolean) : [];
@@ -1694,6 +1774,7 @@ function normalizeRuleItem(r) {
   return {
     action,
     disabled: Boolean(r.disabled),
+    description,
     section,
     src,
     dst,
@@ -1760,6 +1841,7 @@ async function loadSystemInterfaces() {
       detectedSystemInterfaces = Array.isArray(payload.data.detected) ? payload.data.detected : [];
       renderInterfacesSection();
       renderRulesList();
+      renderSsdpConfigSection();
       lucide.createIcons();
     }
   } catch (err) {
@@ -1817,35 +1899,72 @@ function renderConfigView() {
   lucide.createIcons();
 }
 
+function renderRuleDescriptionField(value, oninputHandler) {
+  return `
+    <div class="rule-field-group" style="grid-column: 1 / -1;">
+      <label class="rule-field-label">
+        <i data-lucide="file-text" style="width: 13px; height: 13px;"></i>
+        <span>Description (optional)</span>
+      </label>
+      <input type="text" class="config-input" placeholder="e.g. Allow Chromecast discovery from IoT VLAN" value="${escapeHtml(value || '')}" oninput="${oninputHandler}">
+    </div>
+  `;
+}
+
+function renderInterfaceChipGrid(containerEl, selectedList, toggleFnName) {
+  if (!containerEl) return;
+  const activeSet = new Set(selectedList || []);
+  const operByName = new Map(
+    detectedSystemInterfaces
+      .filter(i => i && i.name)
+      .map(i => [i.name, String(i.operstate || 'unknown').toLowerCase()])
+  );
+  const allIfaces = allKnownInterfaceNames();
+
+  if (allIfaces.length === 0) {
+    containerEl.innerHTML = '<span class="help-text">No system interfaces detected.</span>';
+    return;
+  }
+
+  containerEl.innerHTML = allIfaces.map(name => {
+    const isSelected = activeSet.has(name);
+    const iconName = isSelected ? 'check-square' : 'square';
+    const oper = operByName.get(name);
+    let badgeHtml = '';
+    if (oper !== undefined) {
+      const isUp = oper === 'up' || oper === 'unknown';
+      const badgeClass = isUp ? 'up' : 'down';
+      const badgeLabel = oper === 'up' ? 'UP' : (oper === 'down' ? 'DOWN' : oper.toUpperCase());
+      badgeHtml = `<span class="iface-oper-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>`;
+    }
+    return `
+      <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="${toggleFnName}('${escapeHtml(name)}')" title="Click to ${isSelected ? 'remove' : 'add'} ${escapeHtml(name)}">
+        <i data-lucide="${iconName}"></i>
+        <span>${escapeHtml(name)}</span>
+        ${badgeHtml}
+      </div>
+    `;
+  }).join('');
+}
+
+function updateSegmentedActionButtons(fwdBtnId, dropBtnId, action) {
+  const btnFwd = document.getElementById(fwdBtnId);
+  const btnDrop = document.getElementById(dropBtnId);
+  const isFwd = action !== 'drop';
+  if (btnFwd) btnFwd.classList.toggle('active', isFwd);
+  if (btnDrop) btnDrop.classList.toggle('active', !isFwd);
+}
+
 function renderSsdpConfigSection() {
   if (!draftConfigData) return;
   const ssdp = draftConfigData.ssdp || { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
   const enabledEl = document.getElementById('cfgSsdpEnabled');
-  const defaultActionEl = document.getElementById('cfgSsdpDefaultAction');
   const ifacesEl = document.getElementById('cfgSsdpInterfacesContainer');
   const rulesEl = document.getElementById('cfgSsdpRulesContainer');
 
   if (enabledEl) enabledEl.checked = Boolean(ssdp.enabled);
-  if (defaultActionEl) defaultActionEl.value = ssdp.default_action || 'forward';
-
-  if (ifacesEl) {
-    const activeSet = new Set(ssdp.interfaces || []);
-    const allIfaces = allKnownInterfaceNames();
-    if (allIfaces.length === 0) {
-      ifacesEl.innerHTML = '<span class="help-text">No interfaces detected.</span>';
-    } else {
-      ifacesEl.innerHTML = allIfaces.map(name => {
-        const isSelected = activeSet.has(name);
-        const iconName = isSelected ? 'check-square' : 'square';
-        return `
-          <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="toggleSsdpInterface('${escapeHtml(name)}')">
-            <i data-lucide="${iconName}"></i>
-            <span>${escapeHtml(name)}</span>
-          </div>
-        `;
-      }).join('');
-    }
-  }
+  updateSegmentedActionButtons('btnSsdpDefaultForward', 'btnSsdpDefaultDrop', ssdp.default_action || 'forward');
+  renderInterfaceChipGrid(ifacesEl, ssdp.interfaces || [], 'toggleSsdpInterface');
 
   const countBadge = document.getElementById('ssdpRulesCountBadge');
   if (rulesEl) {
@@ -1868,12 +1987,7 @@ function renderSsdpConfigSection() {
       `;
     } else {
       const candidateIfaces = allKnownInterfaceNames();
-      const methodOpts = [
-        { val: '', label: '* (Any)' },
-        { val: 'M-SEARCH', label: 'M-SEARCH' },
-        { val: 'NOTIFY', label: 'NOTIFY' },
-        { val: 'RESPONSE', label: 'RESPONSE' },
-      ];
+      const methodOpts = ['M-SEARCH', 'NOTIFY', 'RESPONSE'];
 
       rulesEl.innerHTML = rules.map((r, idx) => {
         const isAllow = r.action !== 'deny';
@@ -1883,10 +1997,13 @@ function renderSsdpConfigSection() {
         const fromPillsHtml = renderInterfacePills(candidateIfaces, fromList, (iface) => `toggleSsdpRuleInterface(${idx}, 'from', '${escapeHtml(iface)}')`);
         const toPillsHtml = renderInterfacePills(candidateIfaces, toList, (iface) => `toggleSsdpRuleInterface(${idx}, 'to', '${escapeHtml(iface)}')`);
 
-        const currMethod = r.method || '';
-        const methodPillsHtml = methodOpts.map(m => `
-          <span class="rule-iface-pill ${currMethod === m.val ? 'active' : ''}" onclick="setSsdpRuleMethod(${idx}, '${m.val}')">${m.label}</span>
-        `).join('');
+        const selectedMethods = normalizeSsdpMethodArray(r.method);
+        const methodPillsHtml = [
+          `<span class="rule-iface-pill ${selectedMethods.length === 0 ? 'active' : ''}" onclick="toggleSsdpRuleMethod(${idx}, '*')">* (Any)</span>`,
+          ...methodOpts.map(m => `
+            <span class="rule-iface-pill ${selectedMethods.includes(m) ? 'active' : ''}" onclick="toggleSsdpRuleMethod(${idx}, '${m}')">${m}</span>
+          `),
+        ].join('');
 
         const highlightClass = highlightedSsdpRuleIndex === idx ? 'highlight-new' : '';
         const disabledClass = r.disabled ? 'rule-disabled' : '';
@@ -1932,6 +2049,8 @@ function renderSsdpConfigSection() {
             </div>
 
             <div class="rule-body-grid">
+              ${renderRuleDescriptionField(r.description, `updateSsdpRule(${idx}, 'description', this.value)`)}
+
               <div class="rule-field-group">
                 <label class="rule-field-label">
                   <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
@@ -1951,7 +2070,7 @@ function renderSsdpConfigSection() {
               <div class="rule-field-group" style="grid-column: 1 / -1;">
                 <label class="rule-field-label">
                   <i data-lucide="radio" style="width: 13px; height: 13px;"></i>
-                  <span>SSDP Method</span>
+                  <span>SSDP Methods</span>
                 </label>
                 <div class="rule-iface-selector">${methodPillsHtml}</div>
               </div>
@@ -2049,25 +2168,28 @@ function setSsdpRuleAction(idx, action) {
   lucide.createIcons();
 }
 
-function setSsdpRuleMethod(idx, method) {
+function toggleSsdpRuleMethod(idx, method) {
   if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
-  draftConfigData.ssdp.rules[idx].method = method ? method.toUpperCase() : null;
+  const rule = draftConfigData.ssdp.rules[idx];
+  const current = normalizeSsdpMethodArray(rule.method);
+  const next = toggleWildcardList(current.length > 0 ? current : ['*'], method === '*' ? '*' : String(method).toUpperCase());
+  rule.method = serializeSsdpMethodValue(next);
   renderSsdpConfigSection();
   updateDirtyStateUI();
   lucide.createIcons();
 }
 
-function toggleWildcardInterfaceList(currentList, iface) {
+function toggleWildcardList(currentList, item) {
   let list = Array.isArray(currentList) && currentList.length > 0 ? [...currentList] : ['*'];
-  if (iface === '*') {
+  if (item === '*') {
     return ['*'];
   }
-  list = list.filter(item => item !== '*');
-  const pos = list.indexOf(iface);
+  list = list.filter(entry => entry !== '*');
+  const pos = list.indexOf(item);
   if (pos >= 0) {
     list.splice(pos, 1);
   } else {
-    list.push(iface);
+    list.push(item);
   }
   return list.length === 0 ? ['*'] : list;
 }
@@ -2075,7 +2197,7 @@ function toggleWildcardInterfaceList(currentList, iface) {
 function toggleSsdpRuleInterface(idx, field, iface) {
   if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
   const rule = draftConfigData.ssdp.rules[idx];
-  const next = toggleWildcardInterfaceList(rule[field], iface);
+  const next = toggleWildcardList(rule[field], iface);
   rule[field] = next.includes('*') ? null : next;
   renderSsdpConfigSection();
   updateDirtyStateUI();
@@ -2128,13 +2250,20 @@ function onSsdpRuleDragEnd(event) {
   document.querySelectorAll('#cfgSsdpRulesContainer .rule-card.drag-over').forEach(el => el.classList.remove('drag-over'));
 }
 
+function setSsdpDefaultAction(action) {
+  if (!draftConfigData) return;
+  if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
+  draftConfigData.ssdp.default_action = action === 'drop' ? 'drop' : 'forward';
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
 function onSsdpConfigChange() {
   if (!draftConfigData) return;
   if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
   const enabledEl = document.getElementById('cfgSsdpEnabled');
-  const defaultActionEl = document.getElementById('cfgSsdpDefaultAction');
   if (enabledEl) draftConfigData.ssdp.enabled = enabledEl.checked;
-  if (defaultActionEl) draftConfigData.ssdp.default_action = defaultActionEl.value;
   updateDirtyStateUI();
 }
 
@@ -2160,9 +2289,11 @@ function updateSsdpRule(idx, field, val) {
   if (field === 'from' || field === 'to') {
     const arr = String(val).split(',').map(s => s.trim()).filter(Boolean);
     rule[field] = arr.length > 0 ? arr : null;
-  } else if (field === 'method' || field === 'st' || field === 'usn') {
-    const trimmed = String(val).trim();
-    rule[field] = trimmed.length > 0 ? trimmed : null;
+  } else if (field === 'method') {
+    rule.method = serializeSsdpMethodValue(val);
+  } else if (field === 'description' || field === 'st' || field === 'usn') {
+    const str = String(val || '');
+    rule[field] = str.trim().length > 0 ? str : null;
   } else {
     rule[field] = val;
   }
@@ -2185,47 +2316,8 @@ function allKnownInterfaceNames() {
 
 function renderInterfacesSection() {
   if (!draftConfigData) return;
-  const detectedWrap = document.getElementById('detectedInterfacesContainer');
-  const activeWrap = document.getElementById('activeInterfacesContainer');
-  const activeSet = new Set(draftConfigData.interfaces);
-
-  if (detectedWrap) {
-    if (detectedSystemInterfaces.length === 0) {
-      detectedWrap.innerHTML = '<span class="help-text">No physical/virtual network interfaces detected in /sys/class/net. Use the custom input below.</span>';
-    } else {
-      detectedWrap.innerHTML = detectedSystemInterfaces.map(iface => {
-        const isSelected = activeSet.has(iface.name);
-        const oper = String(iface.operstate || 'unknown').toLowerCase();
-        const isUp = oper === 'up' || oper === 'unknown';
-        const badgeClass = isUp ? 'up' : 'down';
-        const badgeLabel = oper === 'up' ? 'UP' : (oper === 'down' ? 'DOWN' : oper.toUpperCase());
-        const iconName = isSelected ? 'check-square' : 'square';
-        return `
-          <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="toggleInterfaceSelection('${escapeHtml(iface.name)}')" title="Click to ${isSelected ? 'remove' : 'add'} ${escapeHtml(iface.name)}">
-            <i data-lucide="${iconName}"></i>
-            <span>${escapeHtml(iface.name)}</span>
-            <span class="iface-oper-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
-          </div>
-        `;
-      }).join('');
-    }
-  }
-
-  if (activeWrap) {
-    if (draftConfigData.interfaces.length === 0) {
-      activeWrap.innerHTML = '<span class="help-text" style="color: var(--color-warning);">No interfaces selected. Select at least two interfaces to reflect mDNS packets between networks.</span>';
-    } else {
-      activeWrap.innerHTML = draftConfigData.interfaces.map(name => `
-        <span class="iface-active-pill">
-          <i data-lucide="network" style="width: 13px; height: 13px; color: var(--color-primary);"></i>
-          <span>${escapeHtml(name)}</span>
-          <button type="button" onclick="removeConfiguredInterface('${escapeHtml(name)}')" title="Remove ${escapeHtml(name)}">
-            <i data-lucide="x"></i>
-          </button>
-        </span>
-      `).join('');
-    }
-  }
+  const container = document.getElementById('cfgMdnsInterfacesContainer');
+  renderInterfaceChipGrid(container, draftConfigData.interfaces || [], 'toggleInterfaceSelection');
 }
 
 function toggleInterfaceSelection(ifaceName) {
@@ -2242,47 +2334,12 @@ function toggleInterfaceSelection(ifaceName) {
   lucide.createIcons();
 }
 
-function removeConfiguredInterface(ifaceName) {
-  if (!draftConfigData) return;
-  draftConfigData.interfaces = draftConfigData.interfaces.filter(i => i !== ifaceName);
-  updateDirtyStateUI();
-  renderInterfacesSection();
-  renderRulesList();
-  lucide.createIcons();
-}
-
-function addCustomInterface() {
-  if (!draftConfigData) return;
-  const input = document.getElementById('customInterfaceInput');
-  if (!input) return;
-  const raw = input.value.trim();
-  if (!raw) return;
-
-  if (/\s|\/|\\/.test(raw)) {
-    showConfigFeedback('error', `Invalid interface name "${raw}": cannot contain whitespace or slashes.`);
-    return;
-  }
-
-  if (!draftConfigData.interfaces.includes(raw)) {
-    draftConfigData.interfaces.push(raw);
-  }
-  input.value = '';
-  updateDirtyStateUI();
-  renderInterfacesSection();
-  renderRulesList();
-  lucide.createIcons();
-}
-
 function renderGlobalPolicySection() {
   if (!draftConfigData) return;
-  const btnFwd = document.getElementById('btnDefaultForward');
-  const btnDrop = document.getElementById('btnDefaultDrop');
+  updateSegmentedActionButtons('btnDefaultForward', 'btnDefaultDrop', draftConfigData.default_action || 'forward');
   const chkRewrite = document.getElementById('cfgRewriteMixed');
   const chkKnown = document.getElementById('cfgForwardKnownAnswers');
 
-  const isFwd = draftConfigData.default_action !== 'drop';
-  if (btnFwd) btnFwd.classList.toggle('active', isFwd);
-  if (btnDrop) btnDrop.classList.toggle('active', !isFwd);
   if (chkRewrite) chkRewrite.checked = Boolean(draftConfigData.rewrite_mixed_packets);
   if (chkKnown) chkKnown.checked = Boolean(draftConfigData.forward_known_answers);
 }
@@ -2402,29 +2459,23 @@ function renderRulesList() {
   }
 
   const candidateIfaces = allKnownInterfaceNames();
+  const sectionOpts = [
+    { val: 'any', label: '* (Any)' },
+    { val: 'questions', label: 'Questions Only' },
+    { val: 'answers', label: 'Answers Only' },
+  ];
 
   listEl.innerHTML = rules.map((rule, idx) => {
     const isFwd = rule.action !== 'drop';
     const srcList = normalizeEndpointList(rule.src);
     const dstList = normalizeEndpointList(rule.dst);
 
-    // Include any rule-specific custom interfaces so they remain visible as pills
-    const srcCandidates = Array.from(new Set([...candidateIfaces, ...srcList.filter(i => i !== '*')]));
-    const dstCandidates = Array.from(new Set([...candidateIfaces, ...dstList.filter(i => i !== '*')]));
+    const srcPillsHtml = renderInterfacePills(candidateIfaces, srcList, (iface) => `toggleRuleInterface(${idx}, 'src', '${escapeHtml(iface)}')`);
+    const dstPillsHtml = renderInterfacePills(candidateIfaces, dstList, (iface) => `toggleRuleInterface(${idx}, 'dst', '${escapeHtml(iface)}')`);
 
-    const srcPillsHtml = [
-      `<span class="rule-iface-pill ${srcList.includes('*') ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'src', '*')">* (Any)</span>`,
-      ...srcCandidates.map(iface => `
-        <span class="rule-iface-pill ${!srcList.includes('*') && srcList.includes(iface) ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'src', '${escapeHtml(iface)}')">${escapeHtml(iface)}</span>
-      `),
-    ].join('');
-
-    const dstPillsHtml = [
-      `<span class="rule-iface-pill ${dstList.includes('*') ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'dst', '*')">* (Any)</span>`,
-      ...dstCandidates.map(iface => `
-        <span class="rule-iface-pill ${!dstList.includes('*') && dstList.includes(iface) ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'dst', '${escapeHtml(iface)}')">${escapeHtml(iface)}</span>
-      `),
-    ].join('');
+    const sectionPillsHtml = sectionOpts.map(s => `
+      <span class="rule-iface-pill ${rule.section === s.val ? 'active' : ''}" onclick="setRuleSection(${idx}, '${s.val}')">${s.label}</span>
+    `).join('');
 
     const serviceTagsHtml = (rule.services || []).map((svc, tIdx) => `
       <span class="pattern-tag">
@@ -2468,11 +2519,7 @@ function renderRulesList() {
             </div>
             <div style="display: inline-flex; align-items: center; gap: 6px;">
               <span class="rule-field-label" style="margin: 0;">Section:</span>
-              <select class="filter-select select-sm" style="width: auto; min-width: 135px;" onchange="setRuleSection(${idx}, this.value)">
-                <option value="any" ${rule.section === 'any' ? 'selected' : ''}>Any (All Records)</option>
-                <option value="questions" ${rule.section === 'questions' ? 'selected' : ''}>Questions Only</option>
-                <option value="answers" ${rule.section === 'answers' ? 'selected' : ''}>Answers Only</option>
-              </select>
+              <div class="rule-iface-selector">${sectionPillsHtml}</div>
             </div>
           </div>
           <div class="rule-top-right">
@@ -2492,6 +2539,8 @@ function renderRulesList() {
         </div>
 
         <div class="rule-body-grid">
+          ${renderRuleDescriptionField(rule.description, `updateRuleDescription(${idx}, this.value)`)}
+
           <div class="rule-field-group">
             <label class="rule-field-label">
               <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
@@ -2617,33 +2666,26 @@ function toggleRuleDisabled(idx, isEnabled) {
   lucide.createIcons();
 }
 
+function updateRuleDescription(idx, val) {
+  if (!draftConfigData || !draftConfigData.rules[idx]) return;
+  const str = String(val || '');
+  draftConfigData.rules[idx].description = str.trim().length > 0 ? str : null;
+  updateDirtyStateUI();
+}
+
 function setRuleSection(idx, section) {
   if (!draftConfigData || !draftConfigData.rules[idx]) return;
   draftConfigData.rules[idx].section = (section === 'questions' || section === 'answers') ? section : 'any';
   updateDirtyStateUI();
+  renderRulesList();
+  lucide.createIcons();
 }
 
 function toggleRuleInterface(idx, field, iface) {
   if (!draftConfigData || !draftConfigData.rules[idx]) return;
   const rule = draftConfigData.rules[idx];
-  let list = normalizeEndpointList(rule[field]);
-
-  if (iface === '*') {
-    list = ['*'];
-  } else {
-    list = list.filter(item => item !== '*');
-    const pos = list.indexOf(iface);
-    if (pos >= 0) {
-      list.splice(pos, 1);
-    } else {
-      list.push(iface);
-    }
-    if (list.length === 0) {
-      list = ['*'];
-    }
-  }
-
-  rule[field] = serializeEndpointValue(list);
+  const next = toggleWildcardList(normalizeEndpointList(rule[field]), iface);
+  rule[field] = serializeEndpointValue(next);
   updateDirtyStateUI();
   renderRulesList();
   lucide.createIcons();
@@ -2908,6 +2950,9 @@ function generateClientSideYamlPreview(cfg) {
       if (rule.disabled) {
         lines.push('    disabled: true');
       }
+      if (rule.description && rule.description.trim()) {
+        lines.push(`    description: ${yamlQuoteScalar(rule.description.trim())}`);
+      }
       if (rule.section && rule.section !== 'any') {
         lines.push(`    section: ${yamlQuoteScalar(rule.section)}`);
       }
@@ -2954,7 +2999,15 @@ function generateClientSideYamlPreview(cfg) {
       cfg.ssdp.rules.forEach(r => {
         lines.push(`    - action: ${yamlQuoteScalar(r.action || 'allow')}`);
         if (r.disabled) lines.push('      disabled: true');
-        if (r.method) lines.push(`      method: ${yamlQuoteScalar(r.method)}`);
+        if (r.description && r.description.trim()) {
+          lines.push(`      description: ${yamlQuoteScalar(r.description.trim())}`);
+        }
+        const methods = normalizeSsdpMethodArray(r.method);
+        if (methods.length === 1) {
+          lines.push(`      method: ${yamlQuoteScalar(methods[0])}`);
+        } else if (methods.length > 1) {
+          lines.push(`      method: [${methods.map(yamlQuoteScalar).join(', ')}]`);
+        }
         if (Array.isArray(r.from) && r.from.length > 0) {
           lines.push(`      from: [${r.from.map(yamlQuoteScalar).join(', ')}]`);
         }
