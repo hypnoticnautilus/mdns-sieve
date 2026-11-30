@@ -1899,6 +1899,16 @@ function renderConfigView() {
   lucide.createIcons();
 }
 
+function toggleReflectorCardCollapse(sectionId) {
+  const section = document.getElementById(sectionId);
+  if (!section) return;
+  const isCollapsed = section.classList.toggle('collapsed');
+  const btn = section.querySelector('.btn-collapse-card');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!isCollapsed));
+  }
+}
+
 function renderRuleDescriptionField(value, oninputHandler) {
   return `
     <div class="rule-field-group" style="grid-column: 1 / -1;">
@@ -1906,7 +1916,7 @@ function renderRuleDescriptionField(value, oninputHandler) {
         <i data-lucide="file-text" style="width: 13px; height: 13px;"></i>
         <span>Description (optional)</span>
       </label>
-      <input type="text" class="config-input" placeholder="e.g. Allow Chromecast discovery from IoT VLAN" value="${escapeHtml(value || '')}" oninput="${oninputHandler}">
+      <input type="text" class="config-input" value="${escapeHtml(value || '')}" oninput="${oninputHandler}">
     </div>
   `;
 }
@@ -1921,12 +1931,18 @@ function renderInterfaceChipGrid(containerEl, selectedList, toggleFnName) {
   );
   const allIfaces = allKnownInterfaceNames();
 
+  const rescanBtnHtml = `
+    <button type="button" onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
+      <i data-lucide="refresh-cw"></i>
+    </button>
+  `;
+
   if (allIfaces.length === 0) {
-    containerEl.innerHTML = '<span class="help-text">No system interfaces detected.</span>';
+    containerEl.innerHTML = `<span class="help-text">No system interfaces detected.</span>${rescanBtnHtml}`;
     return;
   }
 
-  containerEl.innerHTML = allIfaces.map(name => {
+  const chipsHtml = allIfaces.map(name => {
     const isSelected = activeSet.has(name);
     const iconName = isSelected ? 'check-square' : 'square';
     const oper = operByName.get(name);
@@ -1945,6 +1961,8 @@ function renderInterfaceChipGrid(containerEl, selectedList, toggleFnName) {
       </div>
     `;
   }).join('');
+
+  containerEl.innerHTML = `${chipsHtml}${rescanBtnHtml}`;
 }
 
 function updateSegmentedActionButtons(fwdBtnId, dropBtnId, action) {
@@ -2517,10 +2535,6 @@ function renderRulesList() {
               <button type="button" class="rule-action-opt forward ${isFwd ? 'active' : ''}" onclick="setRuleAction(${idx}, 'forward')">Forward</button>
               <button type="button" class="rule-action-opt drop ${!isFwd ? 'active' : ''}" onclick="setRuleAction(${idx}, 'drop')">Drop</button>
             </div>
-            <div style="display: inline-flex; align-items: center; gap: 6px;">
-              <span class="rule-field-label" style="margin: 0;">Section:</span>
-              <div class="rule-iface-selector">${sectionPillsHtml}</div>
-            </div>
           </div>
           <div class="rule-top-right">
             <button type="button" class="btn btn-icon btn-sm" onclick="moveConfigRule(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Rule Up">
@@ -2555,6 +2569,14 @@ function renderRulesList() {
               <span>Egress Destination Interface (dst)</span>
             </label>
             <div class="rule-iface-selector">${dstPillsHtml}</div>
+          </div>
+
+          <div class="rule-field-group" style="grid-column: 1 / -1;">
+            <label class="rule-field-label">
+              <i data-lucide="layers" style="width: 13px; height: 13px;"></i>
+              <span>Packet Section</span>
+            </label>
+            <div class="rule-iface-selector">${sectionPillsHtml}</div>
           </div>
 
           <div class="rule-field-group">

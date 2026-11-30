@@ -492,18 +492,20 @@
       <!-- Full-Width Settings Sections -->
       <div class="config-sections-stack">
         <!-- Section 1: mDNS Reflector & Filtering Rules -->
-        <section class="dashboard-card config-card">
+        <section id="mdnsReflectorSection" class="dashboard-card config-card">
           <div class="card-header config-card-header">
-            <div>
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <h2>mDNS Reflector (224.0.0.251:5353)</h2>
-                <span id="configRulesCountBadge" class="badge">0 rules</span>
+            <div class="config-card-header-left">
+              <button type="button" class="btn-collapse-card" onclick="toggleReflectorCardCollapse('mdnsReflectorSection')" aria-expanded="true" aria-label="Collapse mDNS Reflector section" title="Collapse / Expand">
+                <i data-lucide="chevron-down" class="collapse-chevron"></i>
+              </button>
+              <div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <h2>mDNS Reflector (224.0.0.251:5353)</h2>
+                  <span id="configRulesCountBadge" class="badge">0 rules</span>
+                </div>
+                <span class="card-subtitle">Reflect and filter mDNS queries and responses across interfaces</span>
               </div>
-              <span class="card-subtitle">Reflect and filter mDNS queries and responses across interfaces</span>
             </div>
-            <button type="button" onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
-              <i data-lucide="refresh-cw"></i>
-            </button>
           </div>
           <div class="config-card-body">
             <div class="config-field-block">
@@ -575,14 +577,19 @@
         </section>
 
         <!-- Section 2: SSDP Reflector & Filtering Rules -->
-        <section class="dashboard-card config-card">
+        <section id="ssdpReflectorSection" class="dashboard-card config-card">
           <div class="card-header config-card-header">
-            <div>
-              <div style="display: flex; align-items: center; gap: 10px;">
-                <h2>SSDP Reflector (239.255.255.250:1900)</h2>
-                <span id="ssdpRulesCountBadge" class="badge">0 rules</span>
+            <div class="config-card-header-left">
+              <button type="button" class="btn-collapse-card" onclick="toggleReflectorCardCollapse('ssdpReflectorSection')" aria-expanded="true" aria-label="Collapse SSDP Reflector section" title="Collapse / Expand">
+                <i data-lucide="chevron-down" class="collapse-chevron"></i>
+              </button>
+              <div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <h2>SSDP Reflector (239.255.255.250:1900)</h2>
+                  <span id="ssdpRulesCountBadge" class="badge">0 rules</span>
+                </div>
+                <span class="card-subtitle">Reflect SSDP discovery and announcements across interfaces</span>
               </div>
-              <span class="card-subtitle">Reflect SSDP discovery and announcements across interfaces</span>
             </div>
             <label class="switch" title="Enable or disable SSDP reflection">
               <input type="checkbox" id="cfgSsdpEnabled" onchange="onSsdpConfigChange()">
@@ -639,39 +646,50 @@
               <h2>Database &amp; Message History Tracking</h2>
               <span class="card-subtitle">SQLite persistence, retention window, and memory buffer flush settings</span>
             </div>
-            <div style="display: flex; align-items: center; gap: 12px;">
-              <button type="button" onclick="confirmClearStats()" class="btn btn-danger btn-sm" title="Clear Dashboard Counters & Tracking Database">
-                <i data-lucide="trash-2"></i>
-                <span>Clear Stats</span>
-              </button>
+          </div>
+          <div class="config-card-body">
+            <div class="config-toggle-row" style="margin-bottom: 16px;">
+              <div class="config-toggle-info">
+                <div class="config-toggle-title">Enable SQLite History Tracking</div>
+                <div class="config-toggle-desc">Persist packet telemetry, counters, and searchable message history to disk.</div>
+              </div>
               <label class="switch" title="Enable or disable SQLite message history tracking">
                 <input type="checkbox" id="cfgTrackingEnabled" onchange="onTrackingConfigChange()">
                 <span class="slider round"></span>
               </label>
             </div>
-          </div>
-          <div class="config-card-body" id="cfgTrackingFieldsWrap">
-            <div class="config-form-grid">
-              <div class="form-group">
-                <label for="cfgTrackingRetention">Retention Period (days)</label>
-                <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="3650" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">Automatically prune messages older than this number of days.</p>
+
+            <div id="cfgTrackingFieldsWrap">
+              <div class="config-form-grid">
+                <div class="form-group">
+                  <label for="cfgTrackingRetention">Retention Period (days)</label>
+                  <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="3650" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">Automatically prune messages older than this number of days.</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingMaxRecords">Max Stored Messages (0 = unlimited)</label>
+                  <input type="number" id="cfgTrackingMaxRecords" class="config-input" min="0" step="1000" value="50000" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">Maximum message rows retained in the SQLite database.</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingFlushInterval">Flush Interval (seconds)</label>
+                  <input type="number" id="cfgTrackingFlushInterval" class="config-input" min="1" max="86400" value="3600" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">How often buffered messages are flushed to disk (or every 200 packets).</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingDbPath">SQLite Database Path</label>
+                  <input type="text" id="cfgTrackingDbPath" class="config-input" value="/var/lib/mdns-sieve/responses.db" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">File path on the host where message telemetry is persisted.</p>
+                </div>
               </div>
-              <div class="form-group">
-                <label for="cfgTrackingMaxRecords">Max Stored Messages (0 = unlimited)</label>
-                <input type="number" id="cfgTrackingMaxRecords" class="config-input" min="0" step="1000" value="50000" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">Maximum message rows retained in the SQLite database.</p>
-              </div>
-              <div class="form-group">
-                <label for="cfgTrackingFlushInterval">Flush Interval (seconds)</label>
-                <input type="number" id="cfgTrackingFlushInterval" class="config-input" min="1" max="86400" value="3600" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">How often buffered messages are flushed to disk (or every 200 packets).</p>
-              </div>
-              <div class="form-group">
-                <label for="cfgTrackingDbPath">SQLite Database Path</label>
-                <input type="text" id="cfgTrackingDbPath" class="config-input" value="/var/lib/mdns-sieve/responses.db" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">File path on the host where message telemetry is persisted.</p>
-              </div>
+            </div>
+
+            <div class="config-card-actions-footer">
+              <span class="help-text" style="margin: 0;">Reset dashboard packet counters and purge stored mDNS/SSDP message history.</span>
+              <button type="button" onclick="confirmClearStats()" class="btn btn-danger btn-sm" title="Clear Dashboard Counters &amp; Tracking Database">
+                <i data-lucide="trash-2"></i>
+                <span>Clear Stats</span>
+              </button>
             </div>
           </div>
         </section>
@@ -683,7 +701,6 @@
               <h2>Web Dashboard Server</h2>
               <span class="card-subtitle">HTTP bind address and port for this dashboard and JSON API</span>
             </div>
-            <span class="badge-status active"><span class="status-dot"></span> Enabled</span>
           </div>
           <div class="config-card-body">
             <div class="config-form-grid">
