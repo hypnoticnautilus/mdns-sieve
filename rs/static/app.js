@@ -1019,7 +1019,7 @@ function renderSsdpTableRows() {
 
     const previewPills = [];
     if (item.st) {
-      previewPills.push(`<span class="preview-item-pill">${msgDotHtml}<span class="preview-item-text" title="ST / NT: ${escapeHtml(item.st)}">ST: ${escapeHtml(item.st)}</span></span>`);
+      previewPills.push(`<span class="preview-item-pill"><span class="preview-item-text" title="ST / NT: ${escapeHtml(item.st)}">ST: ${escapeHtml(item.st)}</span></span>`);
     }
     if (item.usn) {
       previewPills.push(`<span class="preview-item-pill"><span class="preview-item-text" title="USN: ${escapeHtml(item.usn)}">USN: ${escapeHtml(item.usn)}</span></span>`);
@@ -1350,17 +1350,16 @@ function renderHistoryTableRows() {
         .join(' ');
     }
 
-    // Build inline item pills with red/yellow/green dots & tooltips
+    // Build inline item pills with tooltips
     const maxPreviewItems = 5;
     const previewPills = items.slice(0, maxPreviewItems).map(item => {
-      const dot = renderDispositionDot(item.disposition, item.forwarded_interfaces, item.dropped_interfaces, true);
       const tName = dnsTypeToString(item.rr_type);
       const prefix = item.section === 0 ? 'Q' : 'R';
       const label = `${prefix}: ${shortenServiceName(item.name)} (${tName})`;
       const fullTitle = item.rdata_summary
         ? `${sectionToString(item.section)}: ${item.name} (${tName}) -> ${item.rdata_summary}`
         : `${sectionToString(item.section)}: ${item.name} (${tName})`;
-      return `<span class="preview-item-pill">${dot}<span class="preview-item-text" title="${escapeHtml(fullTitle)}">${escapeHtml(label)}</span></span>`;
+      return `<span class="preview-item-pill"><span class="preview-item-text" title="${escapeHtml(fullTitle)}">${escapeHtml(label)}</span></span>`;
     });
     if (items.length > maxPreviewItems) {
       previewPills.push(`<span class="badge" style="font-size: 11px;">+${items.length - maxPreviewItems} more</span>`);
