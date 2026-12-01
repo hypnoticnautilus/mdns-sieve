@@ -1431,6 +1431,30 @@ td:hover .copy-name-btn {
   background-color: rgba(99, 102, 241, 0.05);
 }
 
+.history-row.partially-forwarded {
+  background-color: rgba(245, 158, 11, 0.10);
+}
+
+.history-row.partially-forwarded:hover {
+  background-color: rgba(245, 158, 11, 0.18);
+}
+
+.history-row.partially-forwarded.expanded {
+  background-color: rgba(245, 158, 11, 0.16);
+}
+
+.history-row.dropped {
+  background-color: rgba(239, 68, 68, 0.10);
+}
+
+.history-row.dropped:hover {
+  background-color: rgba(239, 68, 68, 0.18);
+}
+
+.history-row.dropped.expanded {
+  background-color: rgba(239, 68, 68, 0.16);
+}
+
 .history-expand-icon {
   display: inline-flex;
   align-items: center;
@@ -1522,7 +1546,7 @@ td:hover .copy-name-btn {
 
 .detail-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: 1fr;
   gap: 16px;
 }
 
@@ -1531,6 +1555,8 @@ td:hover .copy-name-btn {
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 14px;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .detail-card-title {
@@ -1545,8 +1571,99 @@ td:hover .copy-name-btn {
 
 .detail-card-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
+}
+
+.detail-card-table .service-name-wrapper {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.detail-card-table .service-name-wrapper > span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.detail-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.detail-item-card {
+  background-color: var(--btn-secondary-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.detail-item-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.detail-item-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.detail-kv-grid {
+  display: grid;
+  grid-template-columns: 115px minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 12px;
+  align-items: start;
+}
+
+.detail-kv-label {
+  color: var(--text-muted);
+  font-weight: 500;
+  padding-top: 2px;
+}
+
+.detail-kv-value {
+  color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.detail-kv-value .service-name-wrapper {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.detail-kv-value .service-name-wrapper > span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+.detail-kv-value .copy-name-btn {
+  flex-shrink: 0;
+}
+
+.detail-item-card:hover .copy-name-btn {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .detail-card-table th {

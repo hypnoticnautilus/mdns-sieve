@@ -537,9 +537,9 @@ function updateInterfaceDropdowns(interfacesList) {
   const makeOptions = (prefix) => sorted.map(iface => ({ value: iface, label: `${prefix}: ${iface}` }));
 
   setMultiSelectOptions('historyInterfaceMulti', makeOptions('Ingress'));
-  setMultiSelectOptions('historyDstInterfaceMulti', makeOptions('Forwarded To'));
+  setMultiSelectOptions('historyDstInterfaceMulti', makeOptions('Egress'));
   setMultiSelectOptions('ssdpInterfaceMulti', makeOptions('Ingress'));
-  setMultiSelectOptions('ssdpDstInterfaceMulti', makeOptions('Forwarded To'));
+  setMultiSelectOptions('ssdpDstInterfaceMulti', makeOptions('Egress'));
 }
 
 async function refreshData() {
@@ -945,7 +945,7 @@ async function loadSsdpHistory(page = 1, silent = false) {
   const tbody = document.getElementById('ssdpHistoryTableBody');
   if (!tbody) return;
   if (!silent && currentSsdpRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Loading SSDP message history...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Loading SSDP message history...</td></tr>';
   }
 
   let url = `/api/ssdp/history?page=${page}&limit=${pageSize}`;
@@ -970,7 +970,7 @@ async function loadSsdpHistory(page = 1, silent = false) {
 
     renderSsdpTable(total, page, pageSize);
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="9" class="table-empty">Failed to load SSDP history: ${escapeHtml(e.message || e)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="table-empty">Failed to load SSDP history: ${escapeHtml(e.message || e)}</td></tr>`;
   }
 }
 
@@ -994,7 +994,7 @@ function renderSsdpTableRows() {
   tbody.innerHTML = '';
 
   if (currentSsdpRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No matching SSDP messages found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No matching SSDP messages found.</td></tr>';
     return;
   }
 
@@ -1008,7 +1008,7 @@ function renderSsdpTableRows() {
     const mdnsDisp = ssdpDispToMdns(item.disposition);
 
     const d = new Date(item.timestamp * 1000);
-    const timeFormatted = d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+    const timeFormatted = `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
 
     const msgDotHtml = renderDispositionDot(mdnsDisp, fwdStr, dropStr, false);
     const methodCss = item.method === 'M-SEARCH' ? 'query' : 'response';
@@ -1028,35 +1028,18 @@ function renderSsdpTableRows() {
       ? `<div class="preview-items-wrap">${previewPills.join('')}</div>`
       : '<span style="color: var(--text-muted); font-size: 12px;">-</span>';
 
+    const dispClass = mdnsDisp === 2 ? 'partially-forwarded' : (mdnsDisp === 0 ? 'dropped' : '');
     const tr = document.createElement('tr');
-    tr.className = `history-row ${isExpanded ? 'expanded' : ''}`;
+    tr.className = `history-row${dispClass ? ' ' + dispClass : ''}${isExpanded ? ' expanded' : ''}`;
     tr.onclick = (e) => toggleSsdpExpand(recordId, e);
 
     tr.innerHTML = `
-      <td>
-        <span class="history-expand-icon">
-          <i data-lucide="${isExpanded ? 'chevron-down' : 'chevron-right'}"></i>
-        </span>
-      </td>
-      <td style="text-align: center;">${msgDotHtml}</td>
       <td title="${item.timestamp} (UNIX)">${timeFormatted}</td>
       <td><strong>${escapeHtml(item.src_ip)}</strong></td>
       <td><span class="badge" style="font-size: 11px;">${escapeHtml(item.src_interface)}</span></td>
       <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${dstBadges}</div></td>
       <td><span class="badge-type ${methodCss}">${escapeHtml(item.method)}</span></td>
       <td>${previewHtml}</td>
-      <td style="text-align: right;">
-        <button class="btn-quick-rule" title="Create SSDP filtering rule from this message"
-          data-src="${escapeHtml(item.src_interface)}"
-          data-disp="${item.disposition}"
-          data-method="${escapeHtml(item.method)}"
-          data-st="${escapeHtml(item.st || '')}"
-          data-usn="${escapeHtml(item.usn || '')}"
-          onclick="createQuickRuleFromSsdpHistory(this, event)">
-          <i data-lucide="plus"></i>
-          <span>Rule</span>
-        </button>
-      </td>
     `;
     tbody.appendChild(tr);
 
@@ -1075,7 +1058,7 @@ function renderSsdpTableRows() {
         : '<span style="color: var(--text-muted);">-</span>';
 
       detailTr.innerHTML = `
-        <td colspan="9">
+        <td colspan="6">
           <div class="history-detail-content">
             <div class="routing-summary-box">
               <div class="routing-summary-item">
@@ -1101,6 +1084,16 @@ function renderSsdpTableRows() {
               <div class="detail-card-title">
                 <i data-lucide="radio" style="width: 14px; height: 14px;"></i>
                 <span>SSDP Packet Headers</span>
+                <button class="btn-quick-rule" style="margin-left: auto;" title="Create SSDP filtering rule from this message"
+                  data-src="${escapeHtml(item.src_interface)}"
+                  data-disp="${item.disposition}"
+                  data-method="${escapeHtml(item.method)}"
+                  data-st="${escapeHtml(item.st || '')}"
+                  data-usn="${escapeHtml(item.usn || '')}"
+                  onclick="createQuickRuleFromSsdpHistory(this, event)">
+                  <i data-lucide="plus"></i>
+                  <span>Rule</span>
+                </button>
               </div>
               <table class="detail-card-table">
                 <thead>
@@ -1249,7 +1242,7 @@ async function loadHistoryData(page = 1, silent = false) {
 
   const tbody = document.getElementById('historyTableBody');
   if (!silent && currentHistoryRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="table-empty">Loading message history...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Loading message history...</td></tr>';
   }
 
   let url = `/api/history?page=${page}&limit=${pageSize}`;
@@ -1274,7 +1267,7 @@ async function loadHistoryData(page = 1, silent = false) {
 
     renderHistoryTable(currentHistoryRecords, total, page, pageSize);
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="table-empty">Error loading history: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="table-empty">Error loading history: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -1333,7 +1326,7 @@ function renderHistoryTableRows() {
   tbody.innerHTML = '';
 
   if (currentHistoryRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="table-empty">No matching mDNS messages found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No matching mDNS messages found.</td></tr>';
     return;
   }
 
@@ -1345,7 +1338,7 @@ function renderHistoryTableRows() {
     const rrItems = items.filter(i => i.section !== 0);
 
     const d = new Date(record.timestamp * 1000);
-    const timeFormatted = d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+    const timeFormatted = `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
 
     const ptype = packetTypeInfo(record.packet_type);
     const msgDotHtml = renderDispositionDot(record.disposition, record.forwarded_interfaces, record.dropped_interfaces, false);
@@ -1376,17 +1369,12 @@ function renderHistoryTableRows() {
       ? `<div class="preview-items-wrap">${previewPills.join('')}</div>`
       : '<span style="color: var(--text-muted); font-size: 12px;">None</span>';
 
+    const dispClass = record.disposition === 2 ? 'partially-forwarded' : (record.disposition !== 1 ? 'dropped' : '');
     const tr = document.createElement('tr');
-    tr.className = `history-row ${isExpanded ? 'expanded' : ''}`;
+    tr.className = `history-row${dispClass ? ' ' + dispClass : ''}${isExpanded ? ' expanded' : ''}`;
     tr.onclick = (e) => toggleHistoryExpand(recordId, e);
 
     tr.innerHTML = `
-      <td>
-        <span class="history-expand-icon">
-          <i data-lucide="${isExpanded ? 'chevron-down' : 'chevron-right'}"></i>
-        </span>
-      </td>
-      <td style="text-align: center;">${msgDotHtml}</td>
       <td title="${record.timestamp} (UNIX)">${timeFormatted}</td>
       <td><strong>${escapeHtml(record.src_ip)}</strong></td>
       <td><span class="badge" style="font-size: 11px;">${escapeHtml(record.src_interface)}</span></td>
@@ -1401,28 +1389,21 @@ function renderHistoryTableRows() {
       detailTr.className = 'history-detail-tr';
       const msgDispInfo = dispositionInfo(record.disposition, record.forwarded_interfaces, record.dropped_interfaces);
 
-      let questionsHtml = '<tr><td colspan="6" class="table-empty" style="padding: 12px 0 !important;">No questions in packet.</td></tr>';
+      let questionsHtml = '<div class="table-empty" style="padding: 12px 0 !important;">No questions in packet.</div>';
       if (questions.length > 0) {
         questionsHtml = questions.map(q => {
           const qDot = renderDispositionDot(q.disposition, q.forwarded_interfaces, q.dropped_interfaces, false);
+          const qDispInfo = dispositionInfo(q.disposition, q.forwarded_interfaces, q.dropped_interfaces);
           const qType = dnsTypeToString(q.rr_type);
           const qClass = dnsClassToString(q.rr_class);
           const qRoutes = renderRoutingBadges(q.forwarded_interfaces, q.dropped_interfaces);
           return `
-            <tr>
-              <td style="text-align: center; width: 42px;">${qDot}</td>
-              <td>
-                <div class="service-name-wrapper">
-                  <span title="${escapeHtml(q.name)}">${escapeHtml(shortenServiceName(q.name))}</span>
-                  <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(q.name)}" onclick="copyToClipboard(this, event)">
-                    <i data-lucide="copy"></i>
-                  </button>
+            <div class="detail-item-card">
+              <div class="detail-item-header">
+                <div class="detail-item-status">
+                  ${qDot}
+                  <span>${escapeHtml(qDispInfo.label)}</span>
                 </div>
-              </td>
-              <td><span class="badge-type query">${escapeHtml(qType)}</span></td>
-              <td>${escapeHtml(qClass)}</td>
-              <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${qRoutes}</div></td>
-              <td style="text-align: right; width: 72px;">
                 <button class="btn-quick-rule" title="Create filtering rule from this question"
                   data-src="${escapeHtml(record.src_interface)}"
                   data-disp="${q.disposition}"
@@ -1433,23 +1414,41 @@ function renderHistoryTableRows() {
                   <i data-lucide="plus"></i>
                   <span>Rule</span>
                 </button>
-              </td>
-            </tr>
+              </div>
+              <div class="detail-kv-grid">
+                <div class="detail-kv-label">Query Name</div>
+                <div class="detail-kv-value">
+                  <div class="service-name-wrapper">
+                    <span title="${escapeHtml(q.name)}">${escapeHtml(q.name)}</span>
+                    <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(q.name)}" onclick="copyToClipboard(this, event)">
+                      <i data-lucide="copy"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="detail-kv-label">Type</div>
+                <div class="detail-kv-value">${escapeHtml(qType)}</div>
+                <div class="detail-kv-label">Class</div>
+                <div class="detail-kv-value">${escapeHtml(qClass)}</div>
+                <div class="detail-kv-label">Routing</div>
+                <div class="detail-kv-value"><div style="display: flex; gap: 4px; flex-wrap: wrap;">${qRoutes}</div></div>
+              </div>
+            </div>
           `;
         }).join('');
       }
 
-      let answersHtml = '<tr><td colspan="8" class="table-empty" style="padding: 12px 0 !important;">No resource records in packet.</td></tr>';
+      let answersHtml = '<div class="table-empty" style="padding: 12px 0 !important;">No resource records in packet.</div>';
       if (rrItems.length > 0) {
         answersHtml = rrItems.map(r => {
           const rDot = renderDispositionDot(r.disposition, r.forwarded_interfaces, r.dropped_interfaces, false);
+          const rDispInfo = dispositionInfo(r.disposition, r.forwarded_interfaces, r.dropped_interfaces);
           const secName = sectionToString(r.section);
           const rType = dnsTypeToString(r.rr_type);
           const rRoutes = renderRoutingBadges(r.forwarded_interfaces, r.dropped_interfaces);
           const ttlText = r.ttl !== null && r.ttl !== undefined ? `${r.ttl}s` : '-';
           const rdataHtml = r.rdata_summary
             ? `<div class="service-name-wrapper">
-                 <span title="${escapeHtml(r.rdata_summary)}">${escapeHtml(shortenServiceName(r.rdata_summary))}</span>
+                 <span title="${escapeHtml(r.rdata_summary)}">${escapeHtml(r.rdata_summary)}</span>
                  <button class="copy-name-btn" title="Copy record data" data-copy="${escapeHtml(r.rdata_summary)}" onclick="copyToClipboard(this, event)">
                    <i data-lucide="copy"></i>
                  </button>
@@ -1457,22 +1456,12 @@ function renderHistoryTableRows() {
             : '<span style="color: var(--text-muted);">-</span>';
 
           return `
-            <tr>
-              <td style="text-align: center; width: 42px;">${rDot}</td>
-              <td><span class="badge-section">${escapeHtml(secName)}</span></td>
-              <td>
-                <div class="service-name-wrapper">
-                  <span title="${escapeHtml(r.name)}">${escapeHtml(shortenServiceName(r.name))}</span>
-                  <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(r.name)}" onclick="copyToClipboard(this, event)">
-                    <i data-lucide="copy"></i>
-                  </button>
+            <div class="detail-item-card">
+              <div class="detail-item-header">
+                <div class="detail-item-status">
+                  ${rDot}
+                  <span>${escapeHtml(rDispInfo.label)}</span>
                 </div>
-              </td>
-              <td><span class="badge-type response">${escapeHtml(rType)}</span></td>
-              <td>${escapeHtml(ttlText)}</td>
-              <td>${rdataHtml}</td>
-              <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${rRoutes}</div></td>
-              <td style="text-align: right; width: 72px;">
                 <button class="btn-quick-rule" title="Create filtering rule from this resource record"
                   data-src="${escapeHtml(record.src_interface)}"
                   data-disp="${r.disposition}"
@@ -1483,14 +1472,35 @@ function renderHistoryTableRows() {
                   <i data-lucide="plus"></i>
                   <span>Rule</span>
                 </button>
-              </td>
-            </tr>
+              </div>
+              <div class="detail-kv-grid">
+                <div class="detail-kv-label">Section</div>
+                <div class="detail-kv-value">${escapeHtml(secName)}</div>
+                <div class="detail-kv-label">Type</div>
+                <div class="detail-kv-value">${escapeHtml(rType)}</div>
+                <div class="detail-kv-label">TTL</div>
+                <div class="detail-kv-value">${escapeHtml(ttlText)}</div>
+                <div class="detail-kv-label">Record Name</div>
+                <div class="detail-kv-value">
+                  <div class="service-name-wrapper">
+                    <span title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
+                    <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(r.name)}" onclick="copyToClipboard(this, event)">
+                      <i data-lucide="copy"></i>
+                    </button>
+                  </div>
+                </div>
+                <div class="detail-kv-label">Decoded Data</div>
+                <div class="detail-kv-value">${rdataHtml}</div>
+                <div class="detail-kv-label">Routing</div>
+                <div class="detail-kv-value"><div style="display: flex; gap: 4px; flex-wrap: wrap;">${rRoutes}</div></div>
+              </div>
+            </div>
           `;
         }).join('');
       }
 
       detailTr.innerHTML = `
-        <td colspan="8">
+        <td colspan="6">
           <div class="history-detail-content">
             <div class="routing-summary-box">
               <div class="routing-summary-item">
@@ -1518,19 +1528,7 @@ function renderHistoryTableRows() {
                   <i data-lucide="help-circle" style="width: 14px; height: 14px;"></i>
                   <span>Questions (${questions.length})</span>
                 </div>
-                <table class="detail-card-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 42px; text-align: center;">Status</th>
-                      <th>Query Name</th>
-                      <th>Type</th>
-                      <th>Class</th>
-                      <th>Routing</th>
-                      <th style="width: 72px; text-align: right;">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>${questionsHtml}</tbody>
-                </table>
+                <div class="detail-item-list">${questionsHtml}</div>
               </div>
 
               <div class="detail-card">
@@ -1538,21 +1536,7 @@ function renderHistoryTableRows() {
                   <i data-lucide="database" style="width: 14px; height: 14px;"></i>
                   <span>Resource Records (${rrItems.length})</span>
                 </div>
-                <table class="detail-card-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 42px; text-align: center;">Status</th>
-                      <th>Section</th>
-                      <th>Record Name</th>
-                      <th>Type</th>
-                      <th>TTL</th>
-                      <th>Decoded Data</th>
-                      <th>Routing</th>
-                      <th style="width: 72px; text-align: right;">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>${answersHtml}</tbody>
-                </table>
+                <div class="detail-item-list">${answersHtml}</div>
               </div>
             </div>
           </div>
