@@ -139,8 +139,7 @@ p {
   border-radius: 16px;
   padding: 10px 20px;
   box-shadow: var(--shadow-lg);
-  position: sticky;
-  top: 12px;
+  position: relative;
   z-index: 80;
 }
 
@@ -1777,7 +1776,7 @@ td:hover .copy-name-btn {
 
 .config-action-bar {
   position: sticky;
-  top: 80px;
+  top: 12px;
   z-index: 40;
   padding: 14px 20px;
   margin-bottom: 18px;
