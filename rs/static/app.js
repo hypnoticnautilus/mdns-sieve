@@ -880,6 +880,60 @@ let totalSsdpPages = 1;
 let expandedSsdpIds = new Set();
 let currentSsdpRecords = [];
 
+function formatTimestampCell(unixSeconds) {
+  const d = new Date(unixSeconds * 1000);
+  return `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
+}
+
+function renderCopyableText(val, label, emptyHtml = '<span style="color: var(--text-muted);">-</span>') {
+  if (!val) return emptyHtml;
+  const escapedVal = escapeHtml(val);
+  return `<div class="service-name-wrapper">
+    <span title="${escapedVal}">${escapedVal}</span>
+    <button class="copy-name-btn" title="Copy ${escapeHtml(label)}" data-copy="${escapedVal}" onclick="copyToClipboard(this, event)">
+      <i data-lucide="copy"></i>
+    </button>
+  </div>`;
+}
+
+function handleTimePresetChange(presetId, customRowId, onApply) {
+  const preset = document.getElementById(presetId).value;
+  const customRow = document.getElementById(customRowId);
+  if (preset === 'custom') {
+    customRow.classList.remove('hidden');
+  } else {
+    customRow.classList.add('hidden');
+    onApply();
+  }
+}
+
+function computeTimeRange(presetId, fromId, toId) {
+  const preset = document.getElementById(presetId).value;
+  const now = Date.now() / 1000;
+  const offsets = { '15m': 15 * 60, '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
+  if (preset === 'all') return { from: null, to: null };
+  if (preset === 'custom') {
+    const fromVal = document.getElementById(fromId).value;
+    const toVal = document.getElementById(toId).value;
+    return {
+      from: fromVal ? new Date(fromVal).getTime() / 1000 : null,
+      to: toVal ? new Date(toVal).getTime() / 1000 : null,
+    };
+  }
+  return { from: now - (offsets[preset] || 7 * 86400), to: null };
+}
+
+function updatePaginationControls(ids, total, page, pageSize, totalPages) {
+  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endIdx = Math.min(page * pageSize, total);
+  document.getElementById(ids.info).textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
+  document.getElementById(ids.indicator).textContent = `Page ${page} of ${totalPages}`;
+  document.getElementById(ids.first).disabled = page <= 1;
+  document.getElementById(ids.prev).disabled = page <= 1;
+  document.getElementById(ids.next).disabled = page >= totalPages;
+  document.getElementById(ids.last).disabled = page >= totalPages;
+}
+
 function ssdpDispToMdns(disp) {
   if (disp === 0) return 1; // Forwarded
   if (disp === 1) return 2; // Partially Forwarded
@@ -887,33 +941,11 @@ function ssdpDispToMdns(disp) {
 }
 
 function onSsdpPresetChange() {
-  const preset = document.getElementById('ssdpTimePreset').value;
-  const customRow = document.getElementById('ssdpCustomTimeRow');
-  if (preset === 'custom') {
-    customRow.classList.remove('hidden');
-  } else {
-    customRow.classList.add('hidden');
-    loadSsdpHistory(1);
-  }
+  handleTimePresetChange('ssdpTimePreset', 'ssdpCustomTimeRow', () => loadSsdpHistory(1));
 }
 
 function getSsdpTimeRange() {
-  const preset = document.getElementById('ssdpTimePreset').value;
-  const now = Date.now() / 1000;
-
-  if (preset === '15m') return { from: now - 15 * 60, to: null };
-  if (preset === '1h') return { from: now - 3600, to: null };
-  if (preset === '24h') return { from: now - 86400, to: null };
-  if (preset === '7d') return { from: now - 7 * 86400, to: null };
-  if (preset === 'all') return { from: null, to: null };
-  if (preset === 'custom') {
-    const fromVal = document.getElementById('ssdpTimeFrom').value;
-    const toVal = document.getElementById('ssdpTimeTo').value;
-    const from = fromVal ? new Date(fromVal).getTime() / 1000 : null;
-    const to = toVal ? new Date(toVal).getTime() / 1000 : null;
-    return { from, to };
-  }
-  return { from: now - 7 * 86400, to: null };
+  return computeTimeRange('ssdpTimePreset', 'ssdpTimeFrom', 'ssdpTimeTo');
 }
 
 function ssdpGoToPage(page) {
@@ -975,16 +1007,10 @@ async function loadSsdpHistory(page = 1, silent = false) {
 }
 
 function renderSsdpTable(total, page, pageSize) {
-  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIdx = Math.min(page * pageSize, total);
-  document.getElementById('ssdpPaginationInfo').textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
-  document.getElementById('ssdpPageIndicator').textContent = `Page ${page} of ${totalSsdpPages}`;
-
-  document.getElementById('btnSsdpFirst').disabled = page <= 1;
-  document.getElementById('btnSsdpPrev').disabled = page <= 1;
-  document.getElementById('btnSsdpNext').disabled = page >= totalSsdpPages;
-  document.getElementById('btnSsdpLast').disabled = page >= totalSsdpPages;
-
+  updatePaginationControls(
+    { info: 'ssdpPaginationInfo', indicator: 'ssdpPageIndicator', first: 'btnSsdpFirst', prev: 'btnSsdpPrev', next: 'btnSsdpNext', last: 'btnSsdpLast' },
+    total, page, pageSize, totalSsdpPages
+  );
   renderSsdpTableRows();
 }
 
@@ -1007,8 +1033,7 @@ function renderSsdpTableRows() {
     const dropStr = dropArr.join(',');
     const mdnsDisp = ssdpDispToMdns(item.disposition);
 
-    const d = new Date(item.timestamp * 1000);
-    const timeFormatted = `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
+    const timeFormatted = formatTimestampCell(item.timestamp);
 
     const msgDotHtml = renderDispositionDot(mdnsDisp, fwdStr, dropStr, false);
     const methodCss = item.method === 'M-SEARCH' ? 'query' : 'response';
@@ -1048,14 +1073,7 @@ function renderSsdpTableRows() {
       detailTr.className = 'history-detail-tr';
       const msgDispInfo = dispositionInfo(mdnsDisp, fwdStr, dropStr);
 
-      const copyField = (val, label) => val
-        ? `<div class="service-name-wrapper">
-             <span style="word-break: break-all;">${escapeHtml(val)}</span>
-             <button class="copy-name-btn" title="Copy ${escapeHtml(label)}" data-copy="${escapeHtml(val)}" onclick="copyToClipboard(this, event)">
-               <i data-lucide="copy"></i>
-             </button>
-           </div>`
-        : '<span style="color: var(--text-muted);">-</span>';
+      const copyField = (val, label) => renderCopyableText(val, label);
 
       detailTr.innerHTML = `
         <td colspan="6">
@@ -1195,33 +1213,11 @@ let expandedHistoryIds = new Set();
 let currentHistoryRecords = [];
 
 function onHistoryPresetChange() {
-  const preset = document.getElementById('historyTimePreset').value;
-  const customRow = document.getElementById('historyCustomTimeRow');
-  if (preset === 'custom') {
-    customRow.classList.remove('hidden');
-  } else {
-    customRow.classList.add('hidden');
-    loadHistoryData(1);
-  }
+  handleTimePresetChange('historyTimePreset', 'historyCustomTimeRow', () => loadHistoryData(1));
 }
 
 function getHistoryTimeRange() {
-  const preset = document.getElementById('historyTimePreset').value;
-  const now = Date.now() / 1000;
-
-  if (preset === '15m') return { from: now - 15 * 60, to: null };
-  if (preset === '1h') return { from: now - 3600, to: null };
-  if (preset === '24h') return { from: now - 86400, to: null };
-  if (preset === '7d') return { from: now - 7 * 86400, to: null };
-  if (preset === 'all') return { from: null, to: null };
-  if (preset === 'custom') {
-    const fromVal = document.getElementById('historyTimeFrom').value;
-    const toVal = document.getElementById('historyTimeTo').value;
-    const from = fromVal ? new Date(fromVal).getTime() / 1000 : null;
-    const to = toVal ? new Date(toVal).getTime() / 1000 : null;
-    return { from, to };
-  }
-  return { from: now - 7 * 86400, to: null };
+  return computeTimeRange('historyTimePreset', 'historyTimeFrom', 'historyTimeTo');
 }
 
 function historyGoToPage(page) {
@@ -1308,16 +1304,10 @@ function renderRoutingBadges(fwdStr, dropStr) {
 }
 
 function renderHistoryTable(records, total, page, pageSize) {
-  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIdx = Math.min(page * pageSize, total);
-  document.getElementById('historyPaginationInfo').textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
-  document.getElementById('historyPageIndicator').textContent = `Page ${page} of ${totalHistoryPages}`;
-
-  document.getElementById('btnHistFirst').disabled = page <= 1;
-  document.getElementById('btnHistPrev').disabled = page <= 1;
-  document.getElementById('btnHistNext').disabled = page >= totalHistoryPages;
-  document.getElementById('btnHistLast').disabled = page >= totalHistoryPages;
-
+  updatePaginationControls(
+    { info: 'historyPaginationInfo', indicator: 'historyPageIndicator', first: 'btnHistFirst', prev: 'btnHistPrev', next: 'btnHistNext', last: 'btnHistLast' },
+    total, page, pageSize, totalHistoryPages
+  );
   renderHistoryTableRows();
 }
 
@@ -1337,8 +1327,7 @@ function renderHistoryTableRows() {
     const questions = items.filter(i => i.section === 0);
     const rrItems = items.filter(i => i.section !== 0);
 
-    const d = new Date(record.timestamp * 1000);
-    const timeFormatted = `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
+    const timeFormatted = formatTimestampCell(record.timestamp);
 
     const ptype = packetTypeInfo(record.packet_type);
     const msgDotHtml = renderDispositionDot(record.disposition, record.forwarded_interfaces, record.dropped_interfaces, false);
@@ -1416,14 +1405,7 @@ function renderHistoryTableRows() {
               </div>
               <div class="detail-kv-grid">
                 <div class="detail-kv-label">Query Name</div>
-                <div class="detail-kv-value">
-                  <div class="service-name-wrapper">
-                    <span title="${escapeHtml(q.name)}">${escapeHtml(q.name)}</span>
-                    <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(q.name)}" onclick="copyToClipboard(this, event)">
-                      <i data-lucide="copy"></i>
-                    </button>
-                  </div>
-                </div>
+                <div class="detail-kv-value">${renderCopyableText(q.name, 'name')}</div>
                 <div class="detail-kv-label">Type</div>
                 <div class="detail-kv-value">${escapeHtml(qType)}</div>
                 <div class="detail-kv-label">Class</div>
@@ -1445,14 +1427,7 @@ function renderHistoryTableRows() {
           const rType = dnsTypeToString(r.rr_type);
           const rRoutes = renderRoutingBadges(r.forwarded_interfaces, r.dropped_interfaces);
           const ttlText = r.ttl !== null && r.ttl !== undefined ? `${r.ttl}s` : '-';
-          const rdataHtml = r.rdata_summary
-            ? `<div class="service-name-wrapper">
-                 <span title="${escapeHtml(r.rdata_summary)}">${escapeHtml(r.rdata_summary)}</span>
-                 <button class="copy-name-btn" title="Copy record data" data-copy="${escapeHtml(r.rdata_summary)}" onclick="copyToClipboard(this, event)">
-                   <i data-lucide="copy"></i>
-                 </button>
-               </div>`
-            : '<span style="color: var(--text-muted);">-</span>';
+          const rdataHtml = renderCopyableText(r.rdata_summary, 'record data');
 
           return `
             <div class="detail-item-card">
@@ -1480,14 +1455,7 @@ function renderHistoryTableRows() {
                 <div class="detail-kv-label">TTL</div>
                 <div class="detail-kv-value">${escapeHtml(ttlText)}</div>
                 <div class="detail-kv-label">Record Name</div>
-                <div class="detail-kv-value">
-                  <div class="service-name-wrapper">
-                    <span title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</span>
-                    <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(r.name)}" onclick="copyToClipboard(this, event)">
-                      <i data-lucide="copy"></i>
-                    </button>
-                  </div>
-                </div>
+                <div class="detail-kv-value">${renderCopyableText(r.name, 'name')}</div>
                 <div class="detail-kv-label">Decoded Data</div>
                 <div class="detail-kv-value">${rdataHtml}</div>
                 <div class="detail-kv-label">Routing</div>
