@@ -1,9 +1,12 @@
 // Global state
 let currentTheme = localStorage.getItem('theme') || 'system';
-let autoRefreshInterval = parseInt(localStorage.getItem('refreshInterval') || '8', 10);
-let chartWindowSize = parseInt(localStorage.getItem('chartWindow') || '30', 10);
+let autoRefreshInterval = parseInt(localStorage.getItem('refreshInterval') || '10', 10);
+if (isNaN(autoRefreshInterval) || autoRefreshInterval < 1) autoRefreshInterval = 10;
+let autoRefreshEnabled = localStorage.getItem('autoRefreshEnabled') !== 'false';
+const chartWindowSize = 30;
 let refreshTimer = null;
-let lastStatsData = null;
+let lastMdnsStats = null;
+let lastSsdpStats = null;
 let knownInterfaces = new Set();
 
 // Sieve daemon details (updated dynamically from API responses)
@@ -11,8 +14,8 @@ let daemonCommit = '-';
 let daemonVersion = '-';
 
 // Chart.js Instances
-let mainChart = null;
-let sparklines = {};
+let mdnsChart = null;
+let ssdpChart = null;
 
 // Enum & DNS Type Helpers
 function dnsTypeToString(t) {
@@ -113,22 +116,21 @@ function shortenServiceName(name) {
 window.addEventListener('DOMContentLoaded', () => {
   lucide.createIcons();
   initTheme();
-
-  const autoRefreshToggle = document.getElementById('autoRefreshToggle');
-  autoRefreshToggle.addEventListener('change', (e) => {
-    if (e.target.checked) {
-      startAutoRefresh();
-    } else {
-      stopAutoRefresh();
-    }
-  });
+  initAutoRefreshControls();
+  initHistoryMultiSelects();
 
   initCharts();
   refreshData();
 
-  if (autoRefreshToggle.checked) {
+  if (autoRefreshEnabled) {
     startAutoRefresh();
   }
+
+  document.addEventListener('click', () => {
+    closeAllMultiSelects();
+    document.getElementById('themeMenu')?.classList.add('hidden');
+    document.getElementById('refreshIntervalMenu')?.classList.add('hidden');
+  });
 
   document.querySelectorAll('.modal-overlay').forEach(overlay => {
     overlay.addEventListener('click', (e) => {
@@ -148,11 +150,9 @@ function initTheme() {
 
   toggleBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    document.getElementById('refreshIntervalMenu')?.classList.add('hidden');
+    closeAllMultiSelects();
     menu.classList.toggle('hidden');
-  });
-
-  document.addEventListener('click', () => {
-    menu.classList.add('hidden');
   });
 
   applyTheme(currentTheme);
@@ -192,12 +192,9 @@ function applyTheme(theme) {
    ========================================================================== */
 function toggleModal(modalId, show) {
   const modal = document.getElementById(modalId);
+  if (!modal) return;
   if (show) {
     modal.classList.remove('hidden');
-    if (modalId === 'settingsModal') {
-      document.getElementById('setRefreshInterval').value = autoRefreshInterval;
-      document.getElementById('setChartWindow').value = chartWindowSize;
-    }
     if (modalId === 'infoModal') {
       document.getElementById('infoVersion').textContent = daemonVersion;
       document.getElementById('infoCommit').textContent = daemonCommit;
@@ -259,37 +256,64 @@ async function copyToClipboard(btnOrText, btnOrEvent, maybeEvent) {
   }
 }
 
-function saveSettings() {
-  const rateInput = document.getElementById('setRefreshInterval');
-  const windowInput = document.getElementById('setChartWindow');
-
-  let rate = parseInt(rateInput.value, 10);
-  let size = parseInt(windowInput.value, 10);
-
-  if (isNaN(rate) || rate < 1) rate = 8;
-  if (isNaN(size) || size < 10) size = 30;
-
-  autoRefreshInterval = rate;
-  chartWindowSize = size;
-
-  localStorage.setItem('refreshInterval', rate);
-  localStorage.setItem('chartWindow', size);
-
-  toggleModal('settingsModal', false);
-
-  if (document.getElementById('autoRefreshToggle').checked) {
-    stopAutoRefresh();
-    startAutoRefresh();
-  }
-
-  if (mainChart) {
-    updateChartWindow();
-  }
-}
-
 /* ==========================================================================
    Auto-Refresh & Polling Loop
    ========================================================================== */
+function initAutoRefreshControls() {
+  const intervalBtn = document.getElementById('refreshIntervalBtn');
+  const intervalMenu = document.getElementById('refreshIntervalMenu');
+  if (intervalBtn && intervalMenu) {
+    intervalBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      document.getElementById('themeMenu')?.classList.add('hidden');
+      closeAllMultiSelects();
+      intervalMenu.classList.toggle('hidden');
+    });
+  }
+  updateAutoRefreshUI();
+}
+
+function updateAutoRefreshUI() {
+  const btn = document.getElementById('autoRefreshBtn');
+  const label = document.getElementById('refreshIntervalLabel');
+  if (label) {
+    label.textContent = `${autoRefreshInterval}s`;
+  }
+  if (btn) {
+    btn.classList.toggle('auto-refresh-on', autoRefreshEnabled);
+    btn.title = autoRefreshEnabled
+      ? `Auto-Refresh: On (${autoRefreshInterval}s)`
+      : 'Auto-Refresh: Off';
+  }
+  document.querySelectorAll('#refreshIntervalMenu .dropdown-item').forEach(item => {
+    const val = parseInt(item.getAttribute('data-interval') || '0', 10);
+    item.classList.toggle('active', val === autoRefreshInterval);
+  });
+}
+
+function toggleAutoRefresh() {
+  autoRefreshEnabled = !autoRefreshEnabled;
+  localStorage.setItem('autoRefreshEnabled', String(autoRefreshEnabled));
+  if (autoRefreshEnabled) {
+    startAutoRefresh();
+  } else {
+    stopAutoRefresh();
+  }
+  updateAutoRefreshUI();
+}
+
+function setAutoRefreshInterval(secs) {
+  const parsed = parseInt(secs, 10);
+  if (isNaN(parsed) || parsed < 1) return;
+  autoRefreshInterval = parsed;
+  localStorage.setItem('refreshInterval', String(parsed));
+  document.getElementById('refreshIntervalMenu')?.classList.add('hidden');
+  if (autoRefreshEnabled) {
+    startAutoRefresh();
+  }
+  updateAutoRefreshUI();
+}
+
 function startAutoRefresh() {
   stopAutoRefresh();
   refreshTimer = setInterval(refreshData, autoRefreshInterval * 1000);
@@ -317,6 +341,192 @@ async function fetchApi(endpoint, options = {}) {
   return data;
 }
 
+/* ==========================================================================
+   Multi-Select Filter Controls
+   ========================================================================== */
+const multiSelectRegistry = {};
+
+function initMultiSelect(containerId, defaultLabel, options, onChange) {
+  const existing = multiSelectRegistry[containerId];
+  const selected = existing ? existing.selected : new Set();
+  multiSelectRegistry[containerId] = {
+    containerId,
+    defaultLabel,
+    options,
+    selected,
+    onChange,
+    open: false,
+  };
+  renderMultiSelect(containerId);
+}
+
+function setMultiSelectOptions(containerId, options) {
+  const entry = multiSelectRegistry[containerId];
+  if (!entry) return;
+  entry.options = options;
+  renderMultiSelect(containerId);
+}
+
+function getMultiSelectCsv(containerId) {
+  const entry = multiSelectRegistry[containerId];
+  if (!entry || entry.selected.size === 0) return '';
+  return Array.from(entry.selected).join(',');
+}
+
+function clearMultiSelect(containerId) {
+  const entry = multiSelectRegistry[containerId];
+  if (!entry) return;
+  entry.selected.clear();
+  entry.open = false;
+  renderMultiSelect(containerId);
+}
+
+function resetHistoryFiltersView({ inputIds, multiIds, presetId, customRowId, fromId, toId, loader }) {
+  inputIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  multiIds.forEach(clearMultiSelect);
+
+  const presetEl = document.getElementById(presetId);
+  if (presetEl) presetEl.value = '7d';
+  const fromEl = document.getElementById(fromId);
+  if (fromEl) fromEl.value = '';
+  const toEl = document.getElementById(toId);
+  if (toEl) toEl.value = '';
+  document.getElementById(customRowId)?.classList.add('hidden');
+
+  loader(1);
+}
+
+function resetSsdpHistoryFilters() {
+  resetHistoryFiltersView({
+    inputIds: ['ssdpContentSearch', 'ssdpSrcIpFilter'],
+    multiIds: ['ssdpDispositionMulti', 'ssdpInterfaceMulti', 'ssdpDstInterfaceMulti', 'ssdpMethodMulti'],
+    presetId: 'ssdpTimePreset',
+    customRowId: 'ssdpCustomTimeRow',
+    fromId: 'ssdpTimeFrom',
+    toId: 'ssdpTimeTo',
+    loader: loadSsdpHistory,
+  });
+}
+
+function resetHistoryFilters() {
+  resetHistoryFiltersView({
+    inputIds: ['historyContentSearch', 'historySrcIpFilter'],
+    multiIds: ['historyDispositionMulti', 'historyInterfaceMulti', 'historyDstInterfaceMulti', 'historyTypeMulti'],
+    presetId: 'historyTimePreset',
+    customRowId: 'historyCustomTimeRow',
+    fromId: 'historyTimeFrom',
+    toId: 'historyTimeTo',
+    loader: loadHistoryData,
+  });
+}
+
+function closeAllMultiSelects(exceptId = null) {
+  Object.keys(multiSelectRegistry).forEach(id => {
+    if (id !== exceptId && multiSelectRegistry[id].open) {
+      multiSelectRegistry[id].open = false;
+      const menu = document.querySelector(`#${id} .multi-select-menu`);
+      const btn = document.querySelector(`#${id} .multi-select-btn`);
+      if (menu) menu.classList.add('hidden');
+      if (btn) btn.classList.remove('open');
+    }
+  });
+}
+
+function renderMultiSelect(containerId) {
+  const entry = multiSelectRegistry[containerId];
+  const el = document.getElementById(containerId);
+  if (!entry || !el) return;
+
+  const count = entry.selected.size;
+  let btnLabel = entry.defaultLabel;
+  if (count === 1) {
+    const val = Array.from(entry.selected)[0];
+    const match = entry.options.find(o => o.value === val);
+    btnLabel = match ? match.label : val;
+  } else if (count > 1) {
+    btnLabel = `${entry.defaultLabel.replace(/^All\s+/i, '')}: ${count}`;
+  }
+
+  const optionsHtml = entry.options.length === 0
+    ? '<div class="multi-select-empty">No options available</div>'
+    : entry.options.map(opt => {
+        const checked = entry.selected.has(opt.value) ? 'checked' : '';
+        return `
+          <label class="multi-select-option" onclick="event.stopPropagation()">
+            <input type="checkbox" value="${escapeHtml(opt.value)}" ${checked} onchange="toggleMultiSelectOption('${containerId}', this.value)">
+            <span>${escapeHtml(opt.label)}</span>
+          </label>
+        `;
+      }).join('');
+
+  el.innerHTML = `
+    <button type="button" class="multi-select-btn ${entry.open ? 'open' : ''} ${count > 0 ? 'has-selection' : ''}" onclick="toggleMultiSelectMenu('${containerId}', event)">
+      <span>${escapeHtml(btnLabel)}</span>
+      <i data-lucide="chevron-down" style="width: 14px; height: 14px; opacity: 0.7;"></i>
+    </button>
+    <div class="multi-select-menu ${entry.open ? '' : 'hidden'}" onclick="event.stopPropagation()">
+      ${optionsHtml}
+    </div>
+  `;
+  if (typeof lucide !== 'undefined') lucide.createIcons();
+}
+
+function toggleMultiSelectMenu(containerId, event) {
+  if (event) event.stopPropagation();
+  const entry = multiSelectRegistry[containerId];
+  if (!entry) return;
+  const nextOpen = !entry.open;
+  closeAllMultiSelects(containerId);
+  document.getElementById('themeMenu')?.classList.add('hidden');
+  document.getElementById('refreshIntervalMenu')?.classList.add('hidden');
+  entry.open = nextOpen;
+  renderMultiSelect(containerId);
+}
+
+function toggleMultiSelectOption(containerId, value) {
+  const entry = multiSelectRegistry[containerId];
+  if (!entry) return;
+  if (entry.selected.has(value)) {
+    entry.selected.delete(value);
+  } else {
+    entry.selected.add(value);
+  }
+  renderMultiSelect(containerId);
+  if (typeof entry.onChange === 'function') {
+    entry.onChange();
+  }
+}
+
+function initHistoryMultiSelects() {
+  initMultiSelect('historyDispositionMulti', 'All Dispositions', [
+    { value: '1', label: 'Forwarded' },
+    { value: '2', label: 'Partially Forwarded' },
+    { value: '0', label: 'Dropped' },
+  ], () => loadHistoryData(1));
+  initMultiSelect('historyInterfaceMulti', 'All Ingress Interfaces', [], () => loadHistoryData(1));
+  initMultiSelect('historyDstInterfaceMulti', 'All Destination Interfaces', [], () => loadHistoryData(1));
+  initMultiSelect('historyTypeMulti', 'All Packet Types', [
+    { value: '0', label: 'Queries' },
+    { value: '1', label: 'Responses' },
+  ], () => loadHistoryData(1));
+
+  initMultiSelect('ssdpDispositionMulti', 'All Dispositions', [
+    { value: '0', label: 'Forwarded' },
+    { value: '1', label: 'Partially Forwarded' },
+    { value: '2', label: 'Dropped' },
+  ], () => loadSsdpHistory(1));
+  initMultiSelect('ssdpInterfaceMulti', 'All Ingress Interfaces', [], () => loadSsdpHistory(1));
+  initMultiSelect('ssdpDstInterfaceMulti', 'All Destination Interfaces', [], () => loadSsdpHistory(1));
+  initMultiSelect('ssdpMethodMulti', 'All Methods', [
+    { value: 'M-SEARCH', label: 'M-SEARCH' },
+    { value: 'NOTIFY', label: 'NOTIFY' },
+    { value: 'RESPONSE', label: 'RESPONSE (200 OK)' },
+  ], () => loadSsdpHistory(1));
+}
+
 function updateInterfaceDropdowns(interfacesList) {
   if (!Array.isArray(interfacesList)) return;
   interfacesList.forEach(iface => {
@@ -324,25 +534,12 @@ function updateInterfaceDropdowns(interfacesList) {
   });
 
   const sorted = Array.from(knownInterfaces).sort();
+  const makeOptions = (prefix) => sorted.map(iface => ({ value: iface, label: `${prefix}: ${iface}` }));
 
-  const populateSelect = (id, prefix, defaultText) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    const currentVal = el.value;
-    el.innerHTML = `<option value="">${defaultText}</option>`;
-    sorted.forEach(iface => {
-      const opt = document.createElement('option');
-      opt.value = iface;
-      opt.textContent = `${prefix}: ${iface}`;
-      if (iface === currentVal) opt.selected = true;
-      el.appendChild(opt);
-    });
-  };
-
-  populateSelect('historyInterfaceFilter', 'Ingress', 'All Ingress Interfaces');
-  populateSelect('historyDstInterfaceFilter', 'Forwarded To', 'All Destination Interfaces');
-  populateSelect('ssdpInterfaceFilter', 'Ingress', 'All Ingress Interfaces');
-  populateSelect('ssdpDstInterfaceFilter', 'Forwarded To', 'All Destination Interfaces');
+  setMultiSelectOptions('historyInterfaceMulti', makeOptions('Ingress'));
+  setMultiSelectOptions('historyDstInterfaceMulti', makeOptions('Egress'));
+  setMultiSelectOptions('ssdpInterfaceMulti', makeOptions('Ingress'));
+  setMultiSelectOptions('ssdpDstInterfaceMulti', makeOptions('Egress'));
 }
 
 async function refreshData() {
@@ -351,7 +548,7 @@ async function refreshData() {
 
   try {
     const statsRes = await fetchApi('/api/stats');
-    updateStats(statsRes.data);
+    updateStats(statsRes.data, statsRes.ssdp, Boolean(statsRes.ssdp_enabled));
     hideOfflineOverlay();
 
     if (statsRes.interfaces) {
@@ -389,83 +586,134 @@ function hideOfflineOverlay() {
 }
 
 /* ==========================================================================
-   Dashboard Data Updates & Chart Renderers
+   Dashboard Data Updates & Stacked Chart Renderers
    ========================================================================== */
-function updateStats(data) {
-  const totalEl = document.getElementById('valTotal');
-  const forwardedEl = document.getElementById('valForwarded');
-  const partialEl = document.getElementById('valPartiallyForwarded');
-  const droppedEl = document.getElementById('valDropped');
+function updateStats(mdnsData, ssdpData, ssdpEnabled) {
+  const mdns = {
+    total: (mdnsData && mdnsData.total) || 0,
+    forwarded: (mdnsData && mdnsData.forwarded) || 0,
+    partially_forwarded: (mdnsData && mdnsData.partially_forwarded) || 0,
+    dropped: (mdnsData && mdnsData.dropped) || 0,
+  };
+  const ssdp = {
+    total: (ssdpData && ssdpData.total) || 0,
+    forwarded: (ssdpData && ssdpData.forwarded) || 0,
+    partially_forwarded: (ssdpData && ssdpData.partially_forwarded) || 0,
+    dropped: (ssdpData && ssdpData.dropped) || 0,
+  };
 
-  const total = data.total || 0;
-  const forwarded = data.forwarded || 0;
-  const partiallyForwarded = data.partially_forwarded || 0;
-  const dropped = data.dropped || 0;
+  const ssdpBadge = document.getElementById('ssdpDashboardStatusBadge');
+  if (ssdpBadge) {
+    ssdpBadge.classList.toggle('hidden', Boolean(ssdpEnabled));
+  }
 
-  totalEl.textContent = total.toLocaleString();
-  forwardedEl.textContent = forwarded.toLocaleString();
-  partialEl.textContent = partiallyForwarded.toLocaleString();
-  droppedEl.textContent = dropped.toLocaleString();
+  updateSectionDashboard(mdns, lastMdnsStats, {
+    total: 'valMdnsTotal',
+    forwarded: 'valMdnsForwarded',
+    partial: 'valMdnsPartiallyForwarded',
+    dropped: 'valMdnsDropped',
+    bar: 'mdnsSegmentBar',
+    segFwd: 'mdnsSegForwarded',
+    segPart: 'mdnsSegPartial',
+    segDrop: 'mdnsSegDropped',
+  }, mdnsChart);
+  lastMdnsStats = mdns;
 
-  updateChartsData({ total, forwarded, partially_forwarded: partiallyForwarded, dropped });
-  lastStatsData = { total, forwarded, partially_forwarded: partiallyForwarded, dropped };
+  updateSectionDashboard(ssdp, lastSsdpStats, {
+    total: 'valSsdpTotal',
+    forwarded: 'valSsdpForwarded',
+    partial: 'valSsdpPartiallyForwarded',
+    dropped: 'valSsdpDropped',
+    bar: 'ssdpSegmentBar',
+    segFwd: 'ssdpSegForwarded',
+    segPart: 'ssdpSegPartial',
+    segDrop: 'ssdpSegDropped',
+  }, ssdpChart);
+  lastSsdpStats = ssdp;
 }
 
-function initCharts() {
-  const ctx = document.getElementById('metricsChart').getContext('2d');
+function updateSectionDashboard(curr, prev, ids, chart) {
+  document.getElementById(ids.total).textContent = curr.total.toLocaleString();
+  document.getElementById(ids.forwarded).textContent = curr.forwarded.toLocaleString();
+  document.getElementById(ids.partial).textContent = curr.partially_forwarded.toLocaleString();
+  document.getElementById(ids.dropped).textContent = curr.dropped.toLocaleString();
+
+  const barEl = document.getElementById(ids.bar);
+  const segFwd = document.getElementById(ids.segFwd);
+  const segPart = document.getElementById(ids.segPart);
+  const segDrop = document.getElementById(ids.segDrop);
+
+  if (curr.total > 0) {
+    const pctFwd = (curr.forwarded / curr.total) * 100;
+    const pctPart = (curr.partially_forwarded / curr.total) * 100;
+    const pctDrop = (curr.dropped / curr.total) * 100;
+    if (segFwd) segFwd.style.width = `${pctFwd.toFixed(2)}%`;
+    if (segPart) segPart.style.width = `${pctPart.toFixed(2)}%`;
+    if (segDrop) segDrop.style.width = `${pctDrop.toFixed(2)}%`;
+    if (barEl) {
+      barEl.title = `Forwarded: ${curr.forwarded} (${pctFwd.toFixed(1)}%) | Partially Forwarded: ${curr.partially_forwarded} (${pctPart.toFixed(1)}%) | Dropped: ${curr.dropped} (${pctDrop.toFixed(1)}%)`;
+    }
+  } else {
+    if (segFwd) segFwd.style.width = '0%';
+    if (segPart) segPart.style.width = '0%';
+    if (segDrop) segDrop.style.width = '0%';
+    if (barEl) barEl.title = 'No traffic recorded yet';
+  }
+
+  if (chart) {
+    updateStackedChartData(chart, curr, prev);
+  }
+}
+
+function createStackedChart(canvasId) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
   const getGridColor = () => getComputedStyle(document.documentElement).getPropertyValue('--border-color').trim();
   const getTextColor = () => getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim();
 
-  mainChart = new Chart(ctx, {
+  return new Chart(ctx, {
     type: 'line',
     data: {
       labels: [],
       datasets: [
         {
-          label: 'Total',
-          borderColor: '#06b6d4',
-          backgroundColor: 'rgba(6, 182, 212, 0.05)',
+          label: 'Forwarded',
+          borderColor: '#10b981',
+          backgroundColor: 'rgba(16, 185, 129, 0.28)',
           borderWidth: 2,
           pointRadius: 1,
           pointHoverRadius: 4,
           data: [],
           fill: true,
-          tension: 0.3
-        },
-        {
-          label: 'Forwarded',
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16, 185, 129, 0.02)',
-          borderWidth: 2,
-          pointRadius: 1,
-          pointHoverRadius: 4,
-          data: [],
-          fill: false,
-          tension: 0.3
+          stack: 'dispositions',
+          tension: 0,
         },
         {
           label: 'Partially Forwarded',
           borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245, 158, 11, 0.02)',
+          backgroundColor: 'rgba(245, 158, 11, 0.28)',
           borderWidth: 2,
           pointRadius: 1,
           pointHoverRadius: 4,
           data: [],
-          fill: false,
-          tension: 0.3
+          fill: true,
+          stack: 'dispositions',
+          tension: 0,
         },
         {
           label: 'Dropped',
           borderColor: '#ef4444',
-          backgroundColor: 'rgba(239, 68, 68, 0.02)',
+          backgroundColor: 'rgba(239, 68, 68, 0.28)',
           borderWidth: 2,
           pointRadius: 1,
           pointHoverRadius: 4,
           data: [],
-          fill: false,
-          tension: 0.3
-        }
-      ]
+          fill: true,
+          stack: 'dispositions',
+          tension: 0,
+        },
+      ],
     },
     options: {
       responsive: true,
@@ -473,12 +721,14 @@ function initCharts() {
       scales: {
         x: {
           grid: { color: getGridColor(), drawBorder: false },
-          ticks: { color: getTextColor(), font: { size: 10, family: 'Inter' } }
+          ticks: { color: getTextColor(), font: { size: 10, family: 'Inter' } },
         },
         y: {
+          stacked: true,
+          beginAtZero: true,
           grid: { color: getGridColor(), drawBorder: false },
-          ticks: { color: getTextColor(), font: { size: 10, family: 'Inter' }, precision: 0 }
-        }
+          ticks: { color: getTextColor(), font: { size: 10, family: 'Inter' }, precision: 0 },
+        },
       },
       plugins: {
         legend: {
@@ -488,115 +738,58 @@ function initCharts() {
             font: { size: 11, weight: '500', family: 'Inter' },
             boxWidth: 10,
             boxHeight: 10,
-            usePointStyle: true
-          }
+            usePointStyle: true,
+          },
         },
         tooltip: {
           mode: 'index',
           intersect: false,
           bodyFont: { family: 'Inter' },
-          titleFont: { family: 'Inter' }
-        }
-      }
-    }
-  });
-
-  initSparkline('Total', 'sparklineTotal', '#06b6d4');
-  initSparkline('Forwarded', 'sparklineForwarded', '#10b981');
-  initSparkline('PartiallyForwarded', 'sparklinePartiallyForwarded', '#f59e0b');
-  initSparkline('Dropped', 'sparklineDropped', '#ef4444');
-}
-
-function initSparkline(id, canvasId, color) {
-  const ctx = document.getElementById(canvasId).getContext('2d');
-  sparklines[id] = new Chart(ctx, {
-    type: 'line',
-    data: {
-      labels: Array(15).fill(''),
-      datasets: [{
-        data: Array(15).fill(0),
-        borderColor: color,
-        borderWidth: 1.5,
-        pointRadius: 0,
-        fill: false,
-        tension: 0.4
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        x: { display: false },
-        y: { display: false }
+          titleFont: { family: 'Inter' },
+        },
       },
-      plugins: {
-        legend: { display: false },
-        tooltip: { enabled: false }
-      }
-    }
+    },
   });
 }
 
-function updateChartsData(data) {
-  if (!mainChart) return;
+function initCharts() {
+  mdnsChart = createStackedChart('mdnsMetricsChart');
+  ssdpChart = createStackedChart('ssdpMetricsChart');
+}
 
+function updateStackedChartData(chart, curr, prev) {
   const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-  let deltaTotal = 0;
   let deltaForwarded = 0;
   let deltaPartial = 0;
   let deltaDropped = 0;
 
-  if (lastStatsData) {
-    deltaTotal = Math.max(0, data.total - lastStatsData.total);
-    deltaForwarded = Math.max(0, data.forwarded - lastStatsData.forwarded);
-    deltaPartial = Math.max(0, data.partially_forwarded - lastStatsData.partially_forwarded);
-    deltaDropped = Math.max(0, data.dropped - lastStatsData.dropped);
+  if (prev) {
+    deltaForwarded = Math.max(0, curr.forwarded - prev.forwarded);
+    deltaPartial = Math.max(0, curr.partially_forwarded - prev.partially_forwarded);
+    deltaDropped = Math.max(0, curr.dropped - prev.dropped);
   }
 
-  mainChart.data.labels.push(timestamp);
-  mainChart.data.datasets[0].data.push(deltaTotal);
-  mainChart.data.datasets[1].data.push(deltaForwarded);
-  mainChart.data.datasets[2].data.push(deltaPartial);
-  mainChart.data.datasets[3].data.push(deltaDropped);
+  chart.data.labels.push(timestamp);
+  chart.data.datasets[0].data.push(deltaForwarded);
+  chart.data.datasets[1].data.push(deltaPartial);
+  chart.data.datasets[2].data.push(deltaDropped);
 
-  if (mainChart.data.labels.length > chartWindowSize) {
-    mainChart.data.labels.shift();
-    mainChart.data.datasets.forEach(dataset => dataset.data.shift());
+  if (chart.data.labels.length > chartWindowSize) {
+    chart.data.labels.shift();
+    chart.data.datasets.forEach(dataset => dataset.data.shift());
   }
 
   const getGridColor = () => getComputedStyle(document.documentElement).getPropertyValue('--border-color').trim();
   const getTextColor = () => getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim();
-  
-  mainChart.options.scales.x.grid.color = getGridColor();
-  mainChart.options.scales.x.ticks.color = getTextColor();
-  mainChart.options.scales.y.grid.color = getGridColor();
-  mainChart.options.scales.y.ticks.color = getTextColor();
-  mainChart.options.plugins.legend.labels.color = getTextColor();
 
-  mainChart.update('none');
+  chart.options.scales.x.grid.color = getGridColor();
+  chart.options.scales.x.ticks.color = getTextColor();
+  chart.options.scales.y.grid.color = getGridColor();
+  chart.options.scales.y.ticks.color = getTextColor();
+  chart.options.plugins.legend.labels.color = getTextColor();
 
-  updateSparklineData('Total', deltaTotal);
-  updateSparklineData('Forwarded', deltaForwarded);
-  updateSparklineData('PartiallyForwarded', deltaPartial);
-  updateSparklineData('Dropped', deltaDropped);
-}
-
-function updateSparklineData(id, val) {
-  const chart = sparklines[id];
-  if (!chart) return;
-  chart.data.datasets[0].data.push(val);
-  chart.data.datasets[0].data.shift();
   chart.update('none');
-}
-
-function updateChartWindow() {
-  if (!mainChart) return;
-  while (mainChart.data.labels.length > chartWindowSize) {
-    mainChart.data.labels.shift();
-    mainChart.data.datasets.forEach(dataset => dataset.data.shift());
-  }
-  mainChart.update();
 }
 
 /* ==========================================================================
@@ -619,16 +812,15 @@ async function executeClearStats() {
       body: JSON.stringify({ clear_tracking: clearTracking })
     });
     if (res.status === 'ok') {
-      if (mainChart) {
-        mainChart.data.labels = [];
-        mainChart.data.datasets.forEach(dataset => dataset.data = []);
-        mainChart.update();
-      }
-      Object.keys(sparklines).forEach(id => {
-        sparklines[id].data.datasets[0].data = Array(15).fill(0);
-        sparklines[id].update();
+      [mdnsChart, ssdpChart].forEach(chart => {
+        if (chart) {
+          chart.data.labels = [];
+          chart.data.datasets.forEach(dataset => { dataset.data = []; });
+          chart.update();
+        }
       });
-      lastStatsData = null;
+      lastMdnsStats = null;
+      lastSsdpStats = null;
 
       if (clearTracking && currentMainView === 'history') {
         loadHistoryData(1);
@@ -688,6 +880,60 @@ let totalSsdpPages = 1;
 let expandedSsdpIds = new Set();
 let currentSsdpRecords = [];
 
+function formatTimestampCell(unixSeconds) {
+  const d = new Date(unixSeconds * 1000);
+  return `<div>${escapeHtml(d.toLocaleDateString())}</div><div style="color: var(--text-secondary); font-size: 12px; white-space: nowrap;">${escapeHtml(d.toLocaleTimeString())}</div>`;
+}
+
+function renderCopyableText(val, label, emptyHtml = '<span style="color: var(--text-muted);">-</span>') {
+  if (!val) return emptyHtml;
+  const escapedVal = escapeHtml(val);
+  return `<div class="service-name-wrapper">
+    <span title="${escapedVal}">${escapedVal}</span>
+    <button class="copy-name-btn" title="Copy ${escapeHtml(label)}" data-copy="${escapedVal}" onclick="copyToClipboard(this, event)">
+      <i data-lucide="copy"></i>
+    </button>
+  </div>`;
+}
+
+function handleTimePresetChange(presetId, customRowId, onApply) {
+  const preset = document.getElementById(presetId).value;
+  const customRow = document.getElementById(customRowId);
+  if (preset === 'custom') {
+    customRow.classList.remove('hidden');
+  } else {
+    customRow.classList.add('hidden');
+    onApply();
+  }
+}
+
+function computeTimeRange(presetId, fromId, toId) {
+  const preset = document.getElementById(presetId).value;
+  const now = Date.now() / 1000;
+  const offsets = { '15m': 15 * 60, '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
+  if (preset === 'all') return { from: null, to: null };
+  if (preset === 'custom') {
+    const fromVal = document.getElementById(fromId).value;
+    const toVal = document.getElementById(toId).value;
+    return {
+      from: fromVal ? new Date(fromVal).getTime() / 1000 : null,
+      to: toVal ? new Date(toVal).getTime() / 1000 : null,
+    };
+  }
+  return { from: now - (offsets[preset] || 7 * 86400), to: null };
+}
+
+function updatePaginationControls(ids, total, page, pageSize, totalPages) {
+  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endIdx = Math.min(page * pageSize, total);
+  document.getElementById(ids.info).textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
+  document.getElementById(ids.indicator).textContent = `Page ${page} of ${totalPages}`;
+  document.getElementById(ids.first).disabled = page <= 1;
+  document.getElementById(ids.prev).disabled = page <= 1;
+  document.getElementById(ids.next).disabled = page >= totalPages;
+  document.getElementById(ids.last).disabled = page >= totalPages;
+}
+
 function ssdpDispToMdns(disp) {
   if (disp === 0) return 1; // Forwarded
   if (disp === 1) return 2; // Partially Forwarded
@@ -695,47 +941,11 @@ function ssdpDispToMdns(disp) {
 }
 
 function onSsdpPresetChange() {
-  const preset = document.getElementById('ssdpTimePreset').value;
-  const customRow = document.getElementById('ssdpCustomTimeRow');
-  if (preset === 'custom') {
-    customRow.classList.remove('hidden');
-  } else {
-    customRow.classList.add('hidden');
-    loadSsdpHistory(1);
-  }
+  handleTimePresetChange('ssdpTimePreset', 'ssdpCustomTimeRow', () => loadSsdpHistory(1));
 }
 
 function getSsdpTimeRange() {
-  const preset = document.getElementById('ssdpTimePreset').value;
-  const now = Date.now() / 1000;
-
-  if (preset === '15m') return { from: now - 15 * 60, to: null };
-  if (preset === '1h') return { from: now - 3600, to: null };
-  if (preset === '24h') return { from: now - 86400, to: null };
-  if (preset === '7d') return { from: now - 7 * 86400, to: null };
-  if (preset === 'all') return { from: null, to: null };
-  if (preset === 'custom') {
-    const fromVal = document.getElementById('ssdpTimeFrom').value;
-    const toVal = document.getElementById('ssdpTimeTo').value;
-    const from = fromVal ? new Date(fromVal).getTime() / 1000 : null;
-    const to = toVal ? new Date(toVal).getTime() / 1000 : null;
-    return { from, to };
-  }
-  return { from: now - 7 * 86400, to: null };
-}
-
-function resetSsdpFilters() {
-  document.getElementById('ssdpContentSearch').value = '';
-  document.getElementById('ssdpSrcIpFilter').value = '';
-  document.getElementById('ssdpInterfaceFilter').value = '';
-  document.getElementById('ssdpDstInterfaceFilter').value = '';
-  document.getElementById('ssdpDispositionFilter').value = '';
-  document.getElementById('ssdpMethodFilter').value = '';
-  document.getElementById('ssdpTimePreset').value = '7d';
-  document.getElementById('ssdpCustomTimeRow').classList.add('hidden');
-  document.getElementById('ssdpTimeFrom').value = '';
-  document.getElementById('ssdpTimeTo').value = '';
-  loadSsdpHistory(1);
+  return computeTimeRange('ssdpTimePreset', 'ssdpTimeFrom', 'ssdpTimeTo');
 }
 
 function ssdpGoToPage(page) {
@@ -758,16 +968,16 @@ async function loadSsdpHistory(page = 1, silent = false) {
   const pageSize = parseInt(document.getElementById('ssdpPageSize')?.value || '50', 10);
   const contentSearch = document.getElementById('ssdpContentSearch')?.value.trim() || '';
   const srcIp = document.getElementById('ssdpSrcIpFilter')?.value.trim() || '';
-  const srcIface = document.getElementById('ssdpInterfaceFilter')?.value || '';
-  const dstIface = document.getElementById('ssdpDstInterfaceFilter')?.value || '';
-  const disposition = document.getElementById('ssdpDispositionFilter')?.value ?? '';
-  const method = document.getElementById('ssdpMethodFilter')?.value || '';
+  const srcIface = getMultiSelectCsv('ssdpInterfaceMulti');
+  const dstIface = getMultiSelectCsv('ssdpDstInterfaceMulti');
+  const disposition = getMultiSelectCsv('ssdpDispositionMulti');
+  const method = getMultiSelectCsv('ssdpMethodMulti');
   const { from, to } = getSsdpTimeRange();
 
   const tbody = document.getElementById('ssdpHistoryTableBody');
   if (!tbody) return;
   if (!silent && currentSsdpRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">Loading SSDP message history...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Loading SSDP message history...</td></tr>';
   }
 
   let url = `/api/ssdp/history?page=${page}&limit=${pageSize}`;
@@ -792,21 +1002,15 @@ async function loadSsdpHistory(page = 1, silent = false) {
 
     renderSsdpTable(total, page, pageSize);
   } catch (e) {
-    tbody.innerHTML = `<tr><td colspan="9" class="table-empty">Failed to load SSDP history: ${escapeHtml(e.message || e)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="table-empty">Failed to load SSDP history: ${escapeHtml(e.message || e)}</td></tr>`;
   }
 }
 
 function renderSsdpTable(total, page, pageSize) {
-  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIdx = Math.min(page * pageSize, total);
-  document.getElementById('ssdpPaginationInfo').textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
-  document.getElementById('ssdpPageIndicator').textContent = `Page ${page} of ${totalSsdpPages}`;
-
-  document.getElementById('btnSsdpFirst').disabled = page <= 1;
-  document.getElementById('btnSsdpPrev').disabled = page <= 1;
-  document.getElementById('btnSsdpNext').disabled = page >= totalSsdpPages;
-  document.getElementById('btnSsdpLast').disabled = page >= totalSsdpPages;
-
+  updatePaginationControls(
+    { info: 'ssdpPaginationInfo', indicator: 'ssdpPageIndicator', first: 'btnSsdpFirst', prev: 'btnSsdpPrev', next: 'btnSsdpNext', last: 'btnSsdpLast' },
+    total, page, pageSize, totalSsdpPages
+  );
   renderSsdpTableRows();
 }
 
@@ -816,7 +1020,7 @@ function renderSsdpTableRows() {
   tbody.innerHTML = '';
 
   if (currentSsdpRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" class="table-empty">No matching SSDP messages found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No matching SSDP messages found.</td></tr>';
     return;
   }
 
@@ -829,8 +1033,7 @@ function renderSsdpTableRows() {
     const dropStr = dropArr.join(',');
     const mdnsDisp = ssdpDispToMdns(item.disposition);
 
-    const d = new Date(item.timestamp * 1000);
-    const timeFormatted = d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+    const timeFormatted = formatTimestampCell(item.timestamp);
 
     const msgDotHtml = renderDispositionDot(mdnsDisp, fwdStr, dropStr, false);
     const methodCss = item.method === 'M-SEARCH' ? 'query' : 'response';
@@ -841,7 +1044,7 @@ function renderSsdpTableRows() {
 
     const previewPills = [];
     if (item.st) {
-      previewPills.push(`<span class="preview-item-pill">${msgDotHtml}<span class="preview-item-text" title="ST / NT: ${escapeHtml(item.st)}">ST: ${escapeHtml(item.st)}</span></span>`);
+      previewPills.push(`<span class="preview-item-pill"><span class="preview-item-text" title="ST / NT: ${escapeHtml(item.st)}">ST: ${escapeHtml(item.st)}</span></span>`);
     }
     if (item.usn) {
       previewPills.push(`<span class="preview-item-pill"><span class="preview-item-text" title="USN: ${escapeHtml(item.usn)}">USN: ${escapeHtml(item.usn)}</span></span>`);
@@ -850,35 +1053,18 @@ function renderSsdpTableRows() {
       ? `<div class="preview-items-wrap">${previewPills.join('')}</div>`
       : '<span style="color: var(--text-muted); font-size: 12px;">-</span>';
 
+    const dispClass = mdnsDisp === 2 ? 'partially-forwarded' : (mdnsDisp === 0 ? 'dropped' : '');
     const tr = document.createElement('tr');
-    tr.className = `history-row ${isExpanded ? 'expanded' : ''}`;
+    tr.className = `history-row${dispClass ? ' ' + dispClass : ''}${isExpanded ? ' expanded' : ''}`;
     tr.onclick = (e) => toggleSsdpExpand(recordId, e);
 
     tr.innerHTML = `
-      <td>
-        <span class="history-expand-icon">
-          <i data-lucide="${isExpanded ? 'chevron-down' : 'chevron-right'}"></i>
-        </span>
-      </td>
-      <td style="text-align: center;">${msgDotHtml}</td>
       <td title="${item.timestamp} (UNIX)">${timeFormatted}</td>
       <td><strong>${escapeHtml(item.src_ip)}</strong></td>
       <td><span class="badge" style="font-size: 11px;">${escapeHtml(item.src_interface)}</span></td>
-      <td><span class="badge-type ${methodCss}">${escapeHtml(item.method)}</span></td>
       <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${dstBadges}</div></td>
+      <td><span class="badge-type ${methodCss}">${escapeHtml(item.method)}</span></td>
       <td>${previewHtml}</td>
-      <td style="text-align: right;">
-        <button class="btn-quick-rule" title="Create SSDP filtering rule from this message"
-          data-src="${escapeHtml(item.src_interface)}"
-          data-disp="${item.disposition}"
-          data-method="${escapeHtml(item.method)}"
-          data-st="${escapeHtml(item.st || '')}"
-          data-usn="${escapeHtml(item.usn || '')}"
-          onclick="createQuickRuleFromSsdpHistory(this, event)">
-          <i data-lucide="plus"></i>
-          <span>Rule</span>
-        </button>
-      </td>
     `;
     tbody.appendChild(tr);
 
@@ -887,17 +1073,10 @@ function renderSsdpTableRows() {
       detailTr.className = 'history-detail-tr';
       const msgDispInfo = dispositionInfo(mdnsDisp, fwdStr, dropStr);
 
-      const copyField = (val, label) => val
-        ? `<div class="service-name-wrapper">
-             <span style="word-break: break-all;">${escapeHtml(val)}</span>
-             <button class="copy-name-btn" title="Copy ${escapeHtml(label)}" data-copy="${escapeHtml(val)}" onclick="copyToClipboard(this, event)">
-               <i data-lucide="copy"></i>
-             </button>
-           </div>`
-        : '<span style="color: var(--text-muted);">-</span>';
+      const copyField = (val, label) => renderCopyableText(val, label);
 
       detailTr.innerHTML = `
-        <td colspan="9">
+        <td colspan="6">
           <div class="history-detail-content">
             <div class="routing-summary-box">
               <div class="routing-summary-item">
@@ -923,6 +1102,16 @@ function renderSsdpTableRows() {
               <div class="detail-card-title">
                 <i data-lucide="radio" style="width: 14px; height: 14px;"></i>
                 <span>SSDP Packet Headers</span>
+                <button class="btn-quick-rule" style="margin-left: auto;" title="Create SSDP filtering rule from this message"
+                  data-src="${escapeHtml(item.src_interface)}"
+                  data-disp="${item.disposition}"
+                  data-method="${escapeHtml(item.method)}"
+                  data-st="${escapeHtml(item.st || '')}"
+                  data-usn="${escapeHtml(item.usn || '')}"
+                  onclick="createQuickRuleFromSsdpHistory(this, event)">
+                  <i data-lucide="plus"></i>
+                  <span>Rule</span>
+                </button>
               </div>
               <table class="detail-card-table">
                 <thead>
@@ -988,6 +1177,7 @@ async function createQuickRuleFromSsdpHistory(btnEl, event) {
   const targetAction = disp === 2 ? 'allow' : 'deny';
   const draftRule = {
     action: targetAction,
+    disabled: false,
     method: method || null,
     from: srcIface ? [srcIface] : null,
     to: null,
@@ -996,9 +1186,11 @@ async function createQuickRuleFromSsdpHistory(btnEl, event) {
   };
 
   draftConfigData.ssdp.rules.unshift(draftRule);
+  highlightedSsdpRuleIndex = 0;
   renderSsdpConfigSection();
   updateDirtyStateUI();
   switchMainView('config');
+  setTimeout(() => { highlightedSsdpRuleIndex = null; }, 2400);
   showConfigFeedback(
     'info',
     `Drafted a new SSDP ${targetAction.toUpperCase()} rule #1 for "${st || usn || method || '*'}" from ${srcIface || '*'}. Click "Save & Apply" to activate.`
@@ -1021,47 +1213,11 @@ let expandedHistoryIds = new Set();
 let currentHistoryRecords = [];
 
 function onHistoryPresetChange() {
-  const preset = document.getElementById('historyTimePreset').value;
-  const customRow = document.getElementById('historyCustomTimeRow');
-  if (preset === 'custom') {
-    customRow.classList.remove('hidden');
-  } else {
-    customRow.classList.add('hidden');
-    loadHistoryData(1);
-  }
+  handleTimePresetChange('historyTimePreset', 'historyCustomTimeRow', () => loadHistoryData(1));
 }
 
 function getHistoryTimeRange() {
-  const preset = document.getElementById('historyTimePreset').value;
-  const now = Date.now() / 1000;
-
-  if (preset === '15m') return { from: now - 15 * 60, to: null };
-  if (preset === '1h') return { from: now - 3600, to: null };
-  if (preset === '24h') return { from: now - 86400, to: null };
-  if (preset === '7d') return { from: now - 7 * 86400, to: null };
-  if (preset === 'all') return { from: null, to: null };
-  if (preset === 'custom') {
-    const fromVal = document.getElementById('historyTimeFrom').value;
-    const toVal = document.getElementById('historyTimeTo').value;
-    const from = fromVal ? new Date(fromVal).getTime() / 1000 : null;
-    const to = toVal ? new Date(toVal).getTime() / 1000 : null;
-    return { from, to };
-  }
-  return { from: now - 7 * 86400, to: null };
-}
-
-function resetHistoryFilters() {
-  document.getElementById('historyContentSearch').value = '';
-  document.getElementById('historySrcIpFilter').value = '';
-  document.getElementById('historyInterfaceFilter').value = '';
-  document.getElementById('historyDstInterfaceFilter').value = '';
-  document.getElementById('historyDispositionFilter').value = '';
-  document.getElementById('historyTypeFilter').value = '';
-  document.getElementById('historyTimePreset').value = '7d';
-  document.getElementById('historyCustomTimeRow').classList.add('hidden');
-  document.getElementById('historyTimeFrom').value = '';
-  document.getElementById('historyTimeTo').value = '';
-  loadHistoryData(1);
+  return computeTimeRange('historyTimePreset', 'historyTimeFrom', 'historyTimeTo');
 }
 
 function historyGoToPage(page) {
@@ -1074,15 +1230,15 @@ async function loadHistoryData(page = 1, silent = false) {
   const pageSize = parseInt(document.getElementById('historyPageSize')?.value || '50', 10);
   const contentSearch = document.getElementById('historyContentSearch')?.value.trim() || '';
   const srcIp = document.getElementById('historySrcIpFilter')?.value.trim() || '';
-  const srcIface = document.getElementById('historyInterfaceFilter')?.value || '';
-  const dstIface = document.getElementById('historyDstInterfaceFilter')?.value || '';
-  const disposition = document.getElementById('historyDispositionFilter')?.value ?? '';
-  const packetType = document.getElementById('historyTypeFilter')?.value ?? '';
+  const srcIface = getMultiSelectCsv('historyInterfaceMulti');
+  const dstIface = getMultiSelectCsv('historyDstInterfaceMulti');
+  const disposition = getMultiSelectCsv('historyDispositionMulti');
+  const packetType = getMultiSelectCsv('historyTypeMulti');
   const { from, to } = getHistoryTimeRange();
 
   const tbody = document.getElementById('historyTableBody');
   if (!silent && currentHistoryRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="table-empty">Loading message history...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">Loading message history...</td></tr>';
   }
 
   let url = `/api/history?page=${page}&limit=${pageSize}`;
@@ -1107,7 +1263,7 @@ async function loadHistoryData(page = 1, silent = false) {
 
     renderHistoryTable(currentHistoryRecords, total, page, pageSize);
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="8" class="table-empty">Error loading history: ${escapeHtml(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="table-empty">Error loading history: ${escapeHtml(err.message)}</td></tr>`;
   }
 }
 
@@ -1148,16 +1304,10 @@ function renderRoutingBadges(fwdStr, dropStr) {
 }
 
 function renderHistoryTable(records, total, page, pageSize) {
-  const startIdx = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const endIdx = Math.min(page * pageSize, total);
-  document.getElementById('historyPaginationInfo').textContent = `Showing ${startIdx.toLocaleString()} - ${endIdx.toLocaleString()} of ${total.toLocaleString()} messages`;
-  document.getElementById('historyPageIndicator').textContent = `Page ${page} of ${totalHistoryPages}`;
-
-  document.getElementById('btnHistFirst').disabled = page <= 1;
-  document.getElementById('btnHistPrev').disabled = page <= 1;
-  document.getElementById('btnHistNext').disabled = page >= totalHistoryPages;
-  document.getElementById('btnHistLast').disabled = page >= totalHistoryPages;
-
+  updatePaginationControls(
+    { info: 'historyPaginationInfo', indicator: 'historyPageIndicator', first: 'btnHistFirst', prev: 'btnHistPrev', next: 'btnHistNext', last: 'btnHistLast' },
+    total, page, pageSize, totalHistoryPages
+  );
   renderHistoryTableRows();
 }
 
@@ -1166,7 +1316,7 @@ function renderHistoryTableRows() {
   tbody.innerHTML = '';
 
   if (currentHistoryRecords.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="8" class="table-empty">No matching mDNS messages found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="table-empty">No matching mDNS messages found.</td></tr>';
     return;
   }
 
@@ -1177,8 +1327,7 @@ function renderHistoryTableRows() {
     const questions = items.filter(i => i.section === 0);
     const rrItems = items.filter(i => i.section !== 0);
 
-    const d = new Date(record.timestamp * 1000);
-    const timeFormatted = d.toLocaleDateString() + ' ' + d.toLocaleTimeString();
+    const timeFormatted = formatTimestampCell(record.timestamp);
 
     const ptype = packetTypeInfo(record.packet_type);
     const msgDotHtml = renderDispositionDot(record.disposition, record.forwarded_interfaces, record.dropped_interfaces, false);
@@ -1190,17 +1339,16 @@ function renderHistoryTableRows() {
         .join(' ');
     }
 
-    // Build inline item pills with red/yellow/green dots & tooltips
+    // Build inline item pills with tooltips
     const maxPreviewItems = 5;
     const previewPills = items.slice(0, maxPreviewItems).map(item => {
-      const dot = renderDispositionDot(item.disposition, item.forwarded_interfaces, item.dropped_interfaces, true);
       const tName = dnsTypeToString(item.rr_type);
       const prefix = item.section === 0 ? 'Q' : 'R';
       const label = `${prefix}: ${shortenServiceName(item.name)} (${tName})`;
       const fullTitle = item.rdata_summary
         ? `${sectionToString(item.section)}: ${item.name} (${tName}) -> ${item.rdata_summary}`
         : `${sectionToString(item.section)}: ${item.name} (${tName})`;
-      return `<span class="preview-item-pill">${dot}<span class="preview-item-text" title="${escapeHtml(fullTitle)}">${escapeHtml(label)}</span></span>`;
+      return `<span class="preview-item-pill"><span class="preview-item-text" title="${escapeHtml(fullTitle)}">${escapeHtml(label)}</span></span>`;
     });
     if (items.length > maxPreviewItems) {
       previewPills.push(`<span class="badge" style="font-size: 11px;">+${items.length - maxPreviewItems} more</span>`);
@@ -1209,22 +1357,17 @@ function renderHistoryTableRows() {
       ? `<div class="preview-items-wrap">${previewPills.join('')}</div>`
       : '<span style="color: var(--text-muted); font-size: 12px;">None</span>';
 
+    const dispClass = record.disposition === 2 ? 'partially-forwarded' : (record.disposition !== 1 ? 'dropped' : '');
     const tr = document.createElement('tr');
-    tr.className = `history-row ${isExpanded ? 'expanded' : ''}`;
+    tr.className = `history-row${dispClass ? ' ' + dispClass : ''}${isExpanded ? ' expanded' : ''}`;
     tr.onclick = (e) => toggleHistoryExpand(recordId, e);
 
     tr.innerHTML = `
-      <td>
-        <span class="history-expand-icon">
-          <i data-lucide="${isExpanded ? 'chevron-down' : 'chevron-right'}"></i>
-        </span>
-      </td>
-      <td style="text-align: center;">${msgDotHtml}</td>
       <td title="${record.timestamp} (UNIX)">${timeFormatted}</td>
       <td><strong>${escapeHtml(record.src_ip)}</strong></td>
       <td><span class="badge" style="font-size: 11px;">${escapeHtml(record.src_interface)}</span></td>
-      <td><span class="badge-type ${ptype.css}">${ptype.label}</span></td>
       <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${dstBadges}</div></td>
+      <td><span class="badge-type ${ptype.css}">${ptype.label}</span></td>
       <td>${previewHtml}</td>
     `;
     tbody.appendChild(tr);
@@ -1234,28 +1377,21 @@ function renderHistoryTableRows() {
       detailTr.className = 'history-detail-tr';
       const msgDispInfo = dispositionInfo(record.disposition, record.forwarded_interfaces, record.dropped_interfaces);
 
-      let questionsHtml = '<tr><td colspan="6" class="table-empty" style="padding: 12px 0 !important;">No questions in packet.</td></tr>';
+      let questionsHtml = '<div class="table-empty" style="padding: 12px 0 !important;">No questions in packet.</div>';
       if (questions.length > 0) {
         questionsHtml = questions.map(q => {
           const qDot = renderDispositionDot(q.disposition, q.forwarded_interfaces, q.dropped_interfaces, false);
+          const qDispInfo = dispositionInfo(q.disposition, q.forwarded_interfaces, q.dropped_interfaces);
           const qType = dnsTypeToString(q.rr_type);
           const qClass = dnsClassToString(q.rr_class);
           const qRoutes = renderRoutingBadges(q.forwarded_interfaces, q.dropped_interfaces);
           return `
-            <tr>
-              <td style="text-align: center; width: 42px;">${qDot}</td>
-              <td>
-                <div class="service-name-wrapper">
-                  <span title="${escapeHtml(q.name)}">${escapeHtml(shortenServiceName(q.name))}</span>
-                  <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(q.name)}" onclick="copyToClipboard(this, event)">
-                    <i data-lucide="copy"></i>
-                  </button>
+            <div class="detail-item-card">
+              <div class="detail-item-header">
+                <div class="detail-item-status">
+                  ${qDot}
+                  <span>${escapeHtml(qDispInfo.label)}</span>
                 </div>
-              </td>
-              <td><span class="badge-type query">${escapeHtml(qType)}</span></td>
-              <td>${escapeHtml(qClass)}</td>
-              <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${qRoutes}</div></td>
-              <td style="text-align: right; width: 72px;">
                 <button class="btn-quick-rule" title="Create filtering rule from this question"
                   data-src="${escapeHtml(record.src_interface)}"
                   data-disp="${q.disposition}"
@@ -1266,46 +1402,40 @@ function renderHistoryTableRows() {
                   <i data-lucide="plus"></i>
                   <span>Rule</span>
                 </button>
-              </td>
-            </tr>
+              </div>
+              <div class="detail-kv-grid">
+                <div class="detail-kv-label">Query Name</div>
+                <div class="detail-kv-value">${renderCopyableText(q.name, 'name')}</div>
+                <div class="detail-kv-label">Type</div>
+                <div class="detail-kv-value">${escapeHtml(qType)}</div>
+                <div class="detail-kv-label">Class</div>
+                <div class="detail-kv-value">${escapeHtml(qClass)}</div>
+                <div class="detail-kv-label">Routing</div>
+                <div class="detail-kv-value"><div style="display: flex; gap: 4px; flex-wrap: wrap;">${qRoutes}</div></div>
+              </div>
+            </div>
           `;
         }).join('');
       }
 
-      let answersHtml = '<tr><td colspan="8" class="table-empty" style="padding: 12px 0 !important;">No resource records in packet.</td></tr>';
+      let answersHtml = '<div class="table-empty" style="padding: 12px 0 !important;">No resource records in packet.</div>';
       if (rrItems.length > 0) {
         answersHtml = rrItems.map(r => {
           const rDot = renderDispositionDot(r.disposition, r.forwarded_interfaces, r.dropped_interfaces, false);
+          const rDispInfo = dispositionInfo(r.disposition, r.forwarded_interfaces, r.dropped_interfaces);
           const secName = sectionToString(r.section);
           const rType = dnsTypeToString(r.rr_type);
           const rRoutes = renderRoutingBadges(r.forwarded_interfaces, r.dropped_interfaces);
           const ttlText = r.ttl !== null && r.ttl !== undefined ? `${r.ttl}s` : '-';
-          const rdataHtml = r.rdata_summary
-            ? `<div class="service-name-wrapper">
-                 <span title="${escapeHtml(r.rdata_summary)}">${escapeHtml(shortenServiceName(r.rdata_summary))}</span>
-                 <button class="copy-name-btn" title="Copy record data" data-copy="${escapeHtml(r.rdata_summary)}" onclick="copyToClipboard(this, event)">
-                   <i data-lucide="copy"></i>
-                 </button>
-               </div>`
-            : '<span style="color: var(--text-muted);">-</span>';
+          const rdataHtml = renderCopyableText(r.rdata_summary, 'record data');
 
           return `
-            <tr>
-              <td style="text-align: center; width: 42px;">${rDot}</td>
-              <td><span class="badge-section">${escapeHtml(secName)}</span></td>
-              <td>
-                <div class="service-name-wrapper">
-                  <span title="${escapeHtml(r.name)}">${escapeHtml(shortenServiceName(r.name))}</span>
-                  <button class="copy-name-btn" title="Copy name" data-copy="${escapeHtml(r.name)}" onclick="copyToClipboard(this, event)">
-                    <i data-lucide="copy"></i>
-                  </button>
+            <div class="detail-item-card">
+              <div class="detail-item-header">
+                <div class="detail-item-status">
+                  ${rDot}
+                  <span>${escapeHtml(rDispInfo.label)}</span>
                 </div>
-              </td>
-              <td><span class="badge-type response">${escapeHtml(rType)}</span></td>
-              <td>${escapeHtml(ttlText)}</td>
-              <td>${rdataHtml}</td>
-              <td><div style="display: flex; gap: 4px; flex-wrap: wrap;">${rRoutes}</div></td>
-              <td style="text-align: right; width: 72px;">
                 <button class="btn-quick-rule" title="Create filtering rule from this resource record"
                   data-src="${escapeHtml(record.src_interface)}"
                   data-disp="${r.disposition}"
@@ -1316,14 +1446,28 @@ function renderHistoryTableRows() {
                   <i data-lucide="plus"></i>
                   <span>Rule</span>
                 </button>
-              </td>
-            </tr>
+              </div>
+              <div class="detail-kv-grid">
+                <div class="detail-kv-label">Section</div>
+                <div class="detail-kv-value">${escapeHtml(secName)}</div>
+                <div class="detail-kv-label">Type</div>
+                <div class="detail-kv-value">${escapeHtml(rType)}</div>
+                <div class="detail-kv-label">TTL</div>
+                <div class="detail-kv-value">${escapeHtml(ttlText)}</div>
+                <div class="detail-kv-label">Record Name</div>
+                <div class="detail-kv-value">${renderCopyableText(r.name, 'name')}</div>
+                <div class="detail-kv-label">Decoded Data</div>
+                <div class="detail-kv-value">${rdataHtml}</div>
+                <div class="detail-kv-label">Routing</div>
+                <div class="detail-kv-value"><div style="display: flex; gap: 4px; flex-wrap: wrap;">${rRoutes}</div></div>
+              </div>
+            </div>
           `;
         }).join('');
       }
 
       detailTr.innerHTML = `
-        <td colspan="8">
+        <td colspan="6">
           <div class="history-detail-content">
             <div class="routing-summary-box">
               <div class="routing-summary-item">
@@ -1351,19 +1495,7 @@ function renderHistoryTableRows() {
                   <i data-lucide="help-circle" style="width: 14px; height: 14px;"></i>
                   <span>Questions (${questions.length})</span>
                 </div>
-                <table class="detail-card-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 42px; text-align: center;">Status</th>
-                      <th>Query Name</th>
-                      <th>Type</th>
-                      <th>Class</th>
-                      <th>Routing</th>
-                      <th style="width: 72px; text-align: right;">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>${questionsHtml}</tbody>
-                </table>
+                <div class="detail-item-list">${questionsHtml}</div>
               </div>
 
               <div class="detail-card">
@@ -1371,21 +1503,7 @@ function renderHistoryTableRows() {
                   <i data-lucide="database" style="width: 14px; height: 14px;"></i>
                   <span>Resource Records (${rrItems.length})</span>
                 </div>
-                <table class="detail-card-table">
-                  <thead>
-                    <tr>
-                      <th style="width: 42px; text-align: center;">Status</th>
-                      <th>Section</th>
-                      <th>Record Name</th>
-                      <th>Type</th>
-                      <th>TTL</th>
-                      <th>Decoded Data</th>
-                      <th>Routing</th>
-                      <th style="width: 72px; text-align: right;">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>${answersHtml}</tbody>
-                </table>
+                <div class="detail-item-list">${answersHtml}</div>
               </div>
             </div>
           </div>
@@ -1412,6 +1530,8 @@ let configWritable = true;
 let boundWebServer = null;
 let highlightedRuleIndex = null;
 let draggedRuleIndex = null;
+let highlightedSsdpRuleIndex = null;
+let draggedSsdpRuleIndex = null;
 
 function defaultConfigTemplate() {
   return {
@@ -1488,14 +1608,7 @@ function normalizeConfigData(raw) {
       : [],
     default_action: String(rawSsdp.default_action || 'forward').toLowerCase() === 'drop' ? 'drop' : 'forward',
     rules: Array.isArray(rawSsdp.rules)
-      ? rawSsdp.rules.map(r => ({
-          action: String((r && r.action) || 'allow').toLowerCase() === 'deny' ? 'deny' : 'allow',
-          method: r && r.method ? String(r.method).trim().toUpperCase() : null,
-          from: Array.isArray(r && r.from) ? r.from.map(s => String(s).trim()).filter(Boolean) : null,
-          to: Array.isArray(r && r.to) ? r.to.map(s => String(s).trim()).filter(Boolean) : null,
-          st: r && r.st ? String(r.st).trim() : null,
-          usn: r && r.usn ? String(r.usn).trim() : null,
-        }))
+      ? rawSsdp.rules.map(normalizeSsdpRuleItem)
       : [],
   };
 
@@ -1529,10 +1642,70 @@ function serializeEndpointValue(list) {
   return arr;
 }
 
+function normalizeOptionalDescription(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeSsdpMethodArray(val) {
+  if (!val) return [];
+  const items = Array.isArray(val) ? val : [val];
+  const cleaned = [];
+  for (const item of items) {
+    const m = String(item || '').trim().toUpperCase();
+    if (m === '*') return [];
+    if (m && !cleaned.includes(m)) cleaned.push(m);
+  }
+  return cleaned;
+}
+
+function serializeSsdpMethodValue(val) {
+  const arr = normalizeSsdpMethodArray(val);
+  if (arr.length === 0) return null;
+  if (arr.length === 1) return arr[0];
+  return arr;
+}
+
+function normalizeSsdpRuleItem(r) {
+  if (!r || typeof r !== 'object') {
+    return {
+      action: 'allow',
+      disabled: false,
+      description: null,
+      method: null,
+      from: null,
+      to: null,
+      st: null,
+      usn: null,
+    };
+  }
+  const rawAction = String(r.action || 'allow').trim().toLowerCase();
+  const action = (rawAction === 'deny' || rawAction === 'drop') ? 'deny' : 'allow';
+  const description = normalizeOptionalDescription(r.description);
+  const method = serializeSsdpMethodValue(r.method);
+  const from = Array.isArray(r.from) ? r.from.map(s => String(s).trim()).filter(Boolean) : null;
+  const to = Array.isArray(r.to) ? r.to.map(s => String(s).trim()).filter(Boolean) : null;
+  const st = r.st ? String(r.st).trim() : null;
+  const usn = r.usn ? String(r.usn).trim() : null;
+  return {
+    action,
+    disabled: Boolean(r.disabled),
+    description,
+    method,
+    from: from && from.length > 0 && !from.includes('*') ? Array.from(new Set(from)) : null,
+    to: to && to.length > 0 && !to.includes('*') ? Array.from(new Set(to)) : null,
+    st: st || null,
+    usn: usn || null,
+  };
+}
+
 function normalizeRuleItem(r) {
   if (!r || typeof r !== 'object') {
     return {
       action: 'forward',
+      disabled: false,
+      description: null,
       section: 'any',
       src: '*',
       dst: '*',
@@ -1541,6 +1714,7 @@ function normalizeRuleItem(r) {
     };
   }
   const action = String(r.action || 'forward').toLowerCase() === 'drop' ? 'drop' : 'forward';
+  const description = normalizeOptionalDescription(r.description);
   const rawSec = String(r.section || 'any').toLowerCase();
   const section = (rawSec === 'questions' || rawSec === 'answers') ? rawSec : 'any';
   const services = Array.isArray(r.services) ? r.services.map(s => String(s).trim()).filter(Boolean) : [];
@@ -1550,6 +1724,8 @@ function normalizeRuleItem(r) {
 
   return {
     action,
+    disabled: Boolean(r.disabled),
+    description,
     section,
     src,
     dst,
@@ -1616,6 +1792,7 @@ async function loadSystemInterfaces() {
       detectedSystemInterfaces = Array.isArray(payload.data.detected) ? payload.data.detected : [];
       renderInterfacesSection();
       renderRulesList();
+      renderSsdpConfigSection();
       lucide.createIcons();
     }
   } catch (err) {
@@ -1673,96 +1850,389 @@ function renderConfigView() {
   lucide.createIcons();
 }
 
+function toggleReflectorCardCollapse(sectionId) {
+  const section = document.getElementById(sectionId);
+  if (!section) return;
+  const isCollapsed = section.classList.toggle('collapsed');
+  const btn = section.querySelector('.btn-collapse-card');
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!isCollapsed));
+  }
+}
+
+function renderRuleDescriptionField(value, oninputHandler) {
+  return `
+    <div class="rule-field-group" style="grid-column: 1 / -1;">
+      <label class="rule-field-label">
+        <i data-lucide="file-text" style="width: 13px; height: 13px;"></i>
+        <span>Description (optional)</span>
+      </label>
+      <input type="text" class="config-input" value="${escapeHtml(value || '')}" oninput="${oninputHandler}">
+    </div>
+  `;
+}
+
+function renderInterfaceChipGrid(containerEl, selectedList, toggleFnName) {
+  if (!containerEl) return;
+  const activeSet = new Set(selectedList || []);
+  const operByName = new Map(
+    detectedSystemInterfaces
+      .filter(i => i && i.name)
+      .map(i => [i.name, String(i.operstate || 'unknown').toLowerCase()])
+  );
+  const allIfaces = allKnownInterfaceNames();
+
+  const rescanBtnHtml = `
+    <button type="button" onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
+      <i data-lucide="refresh-cw"></i>
+    </button>
+  `;
+
+  if (allIfaces.length === 0) {
+    containerEl.innerHTML = `<span class="help-text">No system interfaces detected.</span>${rescanBtnHtml}`;
+    return;
+  }
+
+  const chipsHtml = allIfaces.map(name => {
+    const isSelected = activeSet.has(name);
+    const iconName = isSelected ? 'check-square' : 'square';
+    const oper = operByName.get(name);
+    let badgeHtml = '';
+    if (oper !== undefined) {
+      const isUp = oper === 'up' || oper === 'unknown';
+      const badgeClass = isUp ? 'up' : 'down';
+      const badgeLabel = oper === 'up' ? 'UP' : (oper === 'down' ? 'DOWN' : oper.toUpperCase());
+      badgeHtml = `<span class="iface-oper-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>`;
+    }
+    return `
+      <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="${toggleFnName}('${escapeHtml(name)}')" title="Click to ${isSelected ? 'remove' : 'add'} ${escapeHtml(name)}">
+        <i data-lucide="${iconName}"></i>
+        <span>${escapeHtml(name)}</span>
+        ${badgeHtml}
+      </div>
+    `;
+  }).join('');
+
+  containerEl.innerHTML = `${chipsHtml}${rescanBtnHtml}`;
+}
+
+function updateSegmentedActionButtons(fwdBtnId, dropBtnId, action) {
+  const btnFwd = document.getElementById(fwdBtnId);
+  const btnDrop = document.getElementById(dropBtnId);
+  const isFwd = action !== 'drop';
+  if (btnFwd) btnFwd.classList.toggle('active', isFwd);
+  if (btnDrop) btnDrop.classList.toggle('active', !isFwd);
+}
+
 function renderSsdpConfigSection() {
   if (!draftConfigData) return;
   const ssdp = draftConfigData.ssdp || { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
   const enabledEl = document.getElementById('cfgSsdpEnabled');
-  const defaultActionEl = document.getElementById('cfgSsdpDefaultAction');
   const ifacesEl = document.getElementById('cfgSsdpInterfacesContainer');
   const rulesEl = document.getElementById('cfgSsdpRulesContainer');
 
   if (enabledEl) enabledEl.checked = Boolean(ssdp.enabled);
-  if (defaultActionEl) defaultActionEl.value = ssdp.default_action || 'forward';
+  updateSegmentedActionButtons('btnSsdpDefaultForward', 'btnSsdpDefaultDrop', ssdp.default_action || 'forward');
+  renderInterfaceChipGrid(ifacesEl, ssdp.interfaces || [], 'toggleSsdpInterface');
 
-  if (ifacesEl) {
-    const activeSet = new Set(ssdp.interfaces || []);
-    const allIfaces = allKnownInterfaceNames();
-    if (allIfaces.length === 0) {
-      ifacesEl.innerHTML = '<span class="help-text">No interfaces detected.</span>';
+  const countBadge = document.getElementById('ssdpRulesCountBadge');
+  if (rulesEl) {
+    const rules = ssdp.rules || [];
+    if (countBadge) {
+      countBadge.textContent = `${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`;
+    }
+    if (rules.length === 0) {
+      rulesEl.innerHTML = `
+        <div class="table-empty" style="padding: 30px 20px !important; border: 1px dashed var(--border-color); border-radius: 12px;">
+          <p style="margin-bottom: 8px; font-weight: 600; color: var(--text-primary);">No SSDP rules configured</p>
+          <p style="font-size: 13px; color: var(--text-secondary); margin-bottom: 14px;">
+            All SSDP traffic between configured interfaces will use the SSDP default action (<strong>${escapeHtml((ssdp.default_action || 'forward').toUpperCase())}</strong>).
+          </p>
+          <button type="button" onclick="addSsdpRule()" class="btn btn-primary" style="margin: 0 auto;">
+            <i data-lucide="plus"></i>
+            <span>Create First SSDP Rule</span>
+          </button>
+        </div>
+      `;
     } else {
-      ifacesEl.innerHTML = allIfaces.map(name => {
-        const isSelected = activeSet.has(name);
-        const iconName = isSelected ? 'check-square' : 'square';
+      const candidateIfaces = allKnownInterfaceNames();
+      const methodOpts = ['M-SEARCH', 'NOTIFY', 'RESPONSE'];
+
+      rulesEl.innerHTML = rules.map((r, idx) => {
+        const isAllow = r.action !== 'deny';
+        const fromList = Array.isArray(r.from) && r.from.length > 0 ? r.from : ['*'];
+        const toList = Array.isArray(r.to) && r.to.length > 0 ? r.to : ['*'];
+
+        const fromPillsHtml = renderInterfacePills(candidateIfaces, fromList, (iface) => `toggleSsdpRuleInterface(${idx}, 'from', '${escapeHtml(iface)}')`);
+        const toPillsHtml = renderInterfacePills(candidateIfaces, toList, (iface) => `toggleSsdpRuleInterface(${idx}, 'to', '${escapeHtml(iface)}')`);
+
+        const selectedMethods = normalizeSsdpMethodArray(r.method);
+        const methodPillsHtml = [
+          `<span class="rule-iface-pill ${selectedMethods.length === 0 ? 'active' : ''}" onclick="toggleSsdpRuleMethod(${idx}, '*')">* (Any)</span>`,
+          ...methodOpts.map(m => `
+            <span class="rule-iface-pill ${selectedMethods.includes(m) ? 'active' : ''}" onclick="toggleSsdpRuleMethod(${idx}, '${m}')">${m}</span>
+          `),
+        ].join('');
+
+        const highlightClass = highlightedSsdpRuleIndex === idx ? 'highlight-new' : '';
+        const disabledClass = r.disabled ? 'rule-disabled' : '';
+
         return `
-          <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="toggleSsdpInterface('${escapeHtml(name)}')">
-            <i data-lucide="${iconName}"></i>
-            <span>${escapeHtml(name)}</span>
+          <div class="rule-card ${isAllow ? 'rule-allow' : 'rule-deny'} ${disabledClass} ${highlightClass}"
+               id="configSsdpRuleCard_${idx}"
+               draggable="true"
+               ondragstart="onSsdpRuleDragStart(event, ${idx})"
+               ondragover="onSsdpRuleDragOver(event, ${idx})"
+               ondragleave="onSsdpRuleDragLeave(event)"
+               ondrop="onSsdpRuleDrop(event, ${idx})"
+               ondragend="onSsdpRuleDragEnd(event)">
+            <div class="rule-card-top">
+              <div class="rule-top-left">
+                <span class="rule-drag-handle" title="Drag to reorder SSDP rule">
+                  <i data-lucide="grip-vertical"></i>
+                </span>
+                <span class="rule-index-badge">Rule #${idx + 1}</span>
+                <label class="switch" title="${r.disabled ? 'Enable rule' : 'Disable rule'}">
+                  <input type="checkbox" ${!r.disabled ? 'checked' : ''} onchange="toggleSsdpRuleDisabled(${idx}, this.checked)">
+                  <span class="slider round"></span>
+                </label>
+                <div class="rule-action-pill-group">
+                  <button type="button" class="rule-action-opt allow ${isAllow ? 'active' : ''}" onclick="setSsdpRuleAction(${idx}, 'allow')">Allow</button>
+                  <button type="button" class="rule-action-opt deny ${!isAllow ? 'active' : ''}" onclick="setSsdpRuleAction(${idx}, 'deny')">Deny</button>
+                </div>
+              </div>
+              <div class="rule-top-right">
+                <button type="button" class="btn btn-icon btn-sm" onclick="moveSsdpRule(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Rule Up">
+                  <i data-lucide="arrow-up"></i>
+                </button>
+                <button type="button" class="btn btn-icon btn-sm" onclick="moveSsdpRule(${idx}, 1)" ${idx === rules.length - 1 ? 'disabled' : ''} title="Move Rule Down">
+                  <i data-lucide="arrow-down"></i>
+                </button>
+                <button type="button" class="btn btn-icon btn-sm" onclick="duplicateSsdpRule(${idx})" title="Duplicate Rule">
+                  <i data-lucide="copy"></i>
+                </button>
+                <button type="button" class="btn btn-icon btn-sm" style="color: var(--color-red);" onclick="deleteSsdpRule(${idx})" title="Delete Rule">
+                  <i data-lucide="trash-2"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="rule-body-grid">
+              ${renderRuleDescriptionField(r.description, `updateSsdpRule(${idx}, 'description', this.value)`)}
+
+              <div class="rule-field-group">
+                <label class="rule-field-label">
+                  <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
+                  <span>From Interfaces</span>
+                </label>
+                <div class="rule-iface-selector">${fromPillsHtml}</div>
+              </div>
+
+              <div class="rule-field-group">
+                <label class="rule-field-label">
+                  <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
+                  <span>To Interfaces</span>
+                </label>
+                <div class="rule-iface-selector">${toPillsHtml}</div>
+              </div>
+
+              <div class="rule-field-group" style="grid-column: 1 / -1;">
+                <label class="rule-field-label">
+                  <i data-lucide="radio" style="width: 13px; height: 13px;"></i>
+                  <span>SSDP Methods</span>
+                </label>
+                <div class="rule-iface-selector">${methodPillsHtml}</div>
+              </div>
+
+              <div class="rule-field-group">
+                <label class="rule-field-label">
+                  <i data-lucide="tag" style="width: 13px; height: 13px;"></i>
+                  <span>ST / NT Pattern (wildcards supported)</span>
+                </label>
+                <input type="text" class="config-input" placeholder="e.g. urn:schemas-upnp-org:*" value="${escapeHtml(r.st || '')}" oninput="updateSsdpRule(${idx}, 'st', this.value)">
+              </div>
+
+              <div class="rule-field-group">
+                <label class="rule-field-label">
+                  <i data-lucide="hash" style="width: 13px; height: 13px;"></i>
+                  <span>USN Pattern (wildcards supported)</span>
+                </label>
+                <input type="text" class="config-input" placeholder="e.g. uuid:*" value="${escapeHtml(r.usn || '')}" oninput="updateSsdpRule(${idx}, 'usn', this.value)">
+              </div>
+            </div>
           </div>
         `;
       }).join('');
     }
   }
+}
 
-  if (rulesEl) {
-    const rules = ssdp.rules || [];
-    if (rules.length === 0) {
-      rulesEl.innerHTML = '<p class="help-text">No SSDP rules configured. The SSDP default action applies to all packets.</p>';
-    } else {
-      rulesEl.innerHTML = rules.map((r, idx) => `
-        <div class="rule-card" style="margin-bottom: 8px; padding: 10px;">
-          <div class="config-form-grid">
-            <div class="form-group">
-              <label>Action</label>
-              <select class="config-input" onchange="updateSsdpRule(${idx}, 'action', this.value)">
-                <option value="allow" ${r.action === 'allow' ? 'selected' : ''}>Allow</option>
-                <option value="deny" ${r.action === 'deny' ? 'selected' : ''}>Deny</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>Method</label>
-              <select class="config-input" onchange="updateSsdpRule(${idx}, 'method', this.value)">
-                <option value="" ${!r.method ? 'selected' : ''}>Any (*)</option>
-                <option value="M-SEARCH" ${r.method === 'M-SEARCH' ? 'selected' : ''}>M-SEARCH</option>
-                <option value="NOTIFY" ${r.method === 'NOTIFY' ? 'selected' : ''}>NOTIFY</option>
-                <option value="RESPONSE" ${r.method === 'RESPONSE' ? 'selected' : ''}>RESPONSE (200 OK)</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label>From Interfaces (comma-sep)</label>
-              <input type="text" class="config-input" placeholder="* or eth0,wlan0" value="${escapeHtml((r.from || []).join(','))}" oninput="updateSsdpRule(${idx}, 'from', this.value)">
-            </div>
-            <div class="form-group">
-              <label>To Interfaces (comma-sep)</label>
-              <input type="text" class="config-input" placeholder="* or eth0,wlan0" value="${escapeHtml((r.to || []).join(','))}" oninput="updateSsdpRule(${idx}, 'to', this.value)">
-            </div>
-            <div class="form-group">
-              <label>ST / NT Pattern</label>
-              <input type="text" class="config-input" placeholder="e.g. urn:schemas-upnp-org:*" value="${escapeHtml(r.st || '')}" oninput="updateSsdpRule(${idx}, 'st', this.value)">
-            </div>
-            <div class="form-group">
-              <label>USN Pattern</label>
-              <input type="text" class="config-input" placeholder="e.g. uuid:*" value="${escapeHtml(r.usn || '')}" oninput="updateSsdpRule(${idx}, 'usn', this.value)">
-            </div>
-          </div>
-          <div style="margin-top: 8px; text-align: right;">
-            <button type="button" class="btn btn-secondary" onclick="deleteSsdpRule(${idx})">
-              <i data-lucide="trash-2"></i>
-              <span>Delete Rule</span>
-            </button>
-          </div>
-        </div>
-      `).join('');
-    }
+function renderInterfacePills(candidateIfaces, selectedList, makeOnclick) {
+  const candidates = Array.from(new Set([...candidateIfaces, ...selectedList.filter(i => i !== '*')]));
+  return [
+    `<span class="rule-iface-pill ${selectedList.includes('*') ? 'active' : ''}" onclick="${makeOnclick('*')}">* (Any)</span>`,
+    ...candidates.map(iface => `
+      <span class="rule-iface-pill ${!selectedList.includes('*') && selectedList.includes(iface) ? 'active' : ''}" onclick="${makeOnclick(iface)}">${escapeHtml(iface)}</span>
+    `),
+  ].join('');
+}
+
+function addSsdpRule() {
+  if (!draftConfigData) return;
+  if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
+  draftConfigData.ssdp.rules.push(normalizeSsdpRuleItem({ action: 'allow' }));
+  highlightedSsdpRuleIndex = draftConfigData.ssdp.rules.length - 1;
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+  setTimeout(() => { highlightedSsdpRuleIndex = null; }, 2400);
+}
+
+function duplicateSsdpRule(idx) {
+  if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
+  const copy = normalizeSsdpRuleItem(JSON.parse(JSON.stringify(draftConfigData.ssdp.rules[idx])));
+  draftConfigData.ssdp.rules.splice(idx + 1, 0, copy);
+  highlightedSsdpRuleIndex = idx + 1;
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+  setTimeout(() => { highlightedSsdpRuleIndex = null; }, 2400);
+}
+
+function deleteSsdpRule(idx) {
+  if (!draftConfigData || !draftConfigData.ssdp) return;
+  draftConfigData.ssdp.rules.splice(idx, 1);
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
+function moveSsdpRule(idx, delta) {
+  if (!draftConfigData || !draftConfigData.ssdp) return;
+  const target = idx + delta;
+  const rules = draftConfigData.ssdp.rules;
+  if (target < 0 || target >= rules.length) return;
+  const [item] = rules.splice(idx, 1);
+  rules.splice(target, 0, item);
+  highlightedSsdpRuleIndex = target;
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+  setTimeout(() => { highlightedSsdpRuleIndex = null; }, 1500);
+}
+
+function toggleSsdpRuleDisabled(idx, isEnabled) {
+  if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
+  draftConfigData.ssdp.rules[idx].disabled = !isEnabled;
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
+function setSsdpRuleAction(idx, action) {
+  if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
+  draftConfigData.ssdp.rules[idx].action = action === 'deny' ? 'deny' : 'allow';
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
+function toggleSsdpRuleMethod(idx, method) {
+  if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
+  const rule = draftConfigData.ssdp.rules[idx];
+  const current = normalizeSsdpMethodArray(rule.method);
+  const next = toggleWildcardList(current.length > 0 ? current : ['*'], method === '*' ? '*' : String(method).toUpperCase());
+  rule.method = serializeSsdpMethodValue(next);
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
+function toggleWildcardList(currentList, item) {
+  let list = Array.isArray(currentList) && currentList.length > 0 ? [...currentList] : ['*'];
+  if (item === '*') {
+    return ['*'];
   }
+  list = list.filter(entry => entry !== '*');
+  const pos = list.indexOf(item);
+  if (pos >= 0) {
+    list.splice(pos, 1);
+  } else {
+    list.push(item);
+  }
+  return list.length === 0 ? ['*'] : list;
+}
+
+function toggleSsdpRuleInterface(idx, field, iface) {
+  if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
+  const rule = draftConfigData.ssdp.rules[idx];
+  const next = toggleWildcardList(rule[field], iface);
+  rule[field] = next.includes('*') ? null : next;
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+}
+
+function onSsdpRuleDragStart(event, idx) {
+  const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
+  if (tag === 'input' || tag === 'select' || tag === 'button') {
+    event.preventDefault();
+    return;
+  }
+  draggedSsdpRuleIndex = idx;
+  event.currentTarget.classList.add('dragging');
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(idx));
+  }
+}
+
+function onSsdpRuleDragOver(event, idx) {
+  event.preventDefault();
+  if (draggedSsdpRuleIndex === null || draggedSsdpRuleIndex === idx) return;
+  event.currentTarget.classList.add('drag-over');
+}
+
+function onSsdpRuleDragLeave(event) {
+  event.currentTarget.classList.remove('drag-over');
+}
+
+function onSsdpRuleDrop(event, targetIdx) {
+  event.preventDefault();
+  event.currentTarget.classList.remove('drag-over');
+  if (draggedSsdpRuleIndex === null || draggedSsdpRuleIndex === targetIdx || !draftConfigData || !draftConfigData.ssdp) return;
+
+  const [moved] = draftConfigData.ssdp.rules.splice(draggedSsdpRuleIndex, 1);
+  draftConfigData.ssdp.rules.splice(targetIdx, 0, moved);
+  draggedSsdpRuleIndex = null;
+  highlightedSsdpRuleIndex = targetIdx;
+
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
+  setTimeout(() => { highlightedSsdpRuleIndex = null; }, 1500);
+}
+
+function onSsdpRuleDragEnd(event) {
+  draggedSsdpRuleIndex = null;
+  event.currentTarget.classList.remove('dragging');
+  document.querySelectorAll('#cfgSsdpRulesContainer .rule-card.drag-over').forEach(el => el.classList.remove('drag-over'));
+}
+
+function setSsdpDefaultAction(action) {
+  if (!draftConfigData) return;
+  if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
+  draftConfigData.ssdp.default_action = action === 'drop' ? 'drop' : 'forward';
+  renderSsdpConfigSection();
+  updateDirtyStateUI();
+  lucide.createIcons();
 }
 
 function onSsdpConfigChange() {
   if (!draftConfigData) return;
   if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
   const enabledEl = document.getElementById('cfgSsdpEnabled');
-  const defaultActionEl = document.getElementById('cfgSsdpDefaultAction');
   if (enabledEl) draftConfigData.ssdp.enabled = enabledEl.checked;
-  if (defaultActionEl) draftConfigData.ssdp.default_action = defaultActionEl.value;
   updateDirtyStateUI();
 }
 
@@ -1782,39 +2252,17 @@ function toggleSsdpInterface(name) {
   lucide.createIcons();
 }
 
-function addSsdpRule() {
-  if (!draftConfigData) return;
-  if (!draftConfigData.ssdp) draftConfigData.ssdp = { enabled: false, interfaces: [], default_action: 'forward', rules: [] };
-  draftConfigData.ssdp.rules.push({
-    action: 'allow',
-    method: null,
-    from: null,
-    to: null,
-    st: null,
-    usn: null,
-  });
-  renderSsdpConfigSection();
-  updateDirtyStateUI();
-  lucide.createIcons();
-}
-
-function deleteSsdpRule(idx) {
-  if (!draftConfigData || !draftConfigData.ssdp) return;
-  draftConfigData.ssdp.rules.splice(idx, 1);
-  renderSsdpConfigSection();
-  updateDirtyStateUI();
-  lucide.createIcons();
-}
-
 function updateSsdpRule(idx, field, val) {
   if (!draftConfigData || !draftConfigData.ssdp || !draftConfigData.ssdp.rules[idx]) return;
   const rule = draftConfigData.ssdp.rules[idx];
   if (field === 'from' || field === 'to') {
     const arr = String(val).split(',').map(s => s.trim()).filter(Boolean);
     rule[field] = arr.length > 0 ? arr : null;
-  } else if (field === 'method' || field === 'st' || field === 'usn') {
-    const trimmed = String(val).trim();
-    rule[field] = trimmed.length > 0 ? trimmed : null;
+  } else if (field === 'method') {
+    rule.method = serializeSsdpMethodValue(val);
+  } else if (field === 'description' || field === 'st' || field === 'usn') {
+    const str = String(val || '');
+    rule[field] = str.trim().length > 0 ? str : null;
   } else {
     rule[field] = val;
   }
@@ -1837,47 +2285,8 @@ function allKnownInterfaceNames() {
 
 function renderInterfacesSection() {
   if (!draftConfigData) return;
-  const detectedWrap = document.getElementById('detectedInterfacesContainer');
-  const activeWrap = document.getElementById('activeInterfacesContainer');
-  const activeSet = new Set(draftConfigData.interfaces);
-
-  if (detectedWrap) {
-    if (detectedSystemInterfaces.length === 0) {
-      detectedWrap.innerHTML = '<span class="help-text">No physical/virtual network interfaces detected in /sys/class/net. Use the custom input below.</span>';
-    } else {
-      detectedWrap.innerHTML = detectedSystemInterfaces.map(iface => {
-        const isSelected = activeSet.has(iface.name);
-        const oper = String(iface.operstate || 'unknown').toLowerCase();
-        const isUp = oper === 'up' || oper === 'unknown';
-        const badgeClass = isUp ? 'up' : 'down';
-        const badgeLabel = oper === 'up' ? 'UP' : (oper === 'down' ? 'DOWN' : oper.toUpperCase());
-        const iconName = isSelected ? 'check-square' : 'square';
-        return `
-          <div class="iface-chip ${isSelected ? 'selected' : ''}" onclick="toggleInterfaceSelection('${escapeHtml(iface.name)}')" title="Click to ${isSelected ? 'remove' : 'add'} ${escapeHtml(iface.name)}">
-            <i data-lucide="${iconName}"></i>
-            <span>${escapeHtml(iface.name)}</span>
-            <span class="iface-oper-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
-          </div>
-        `;
-      }).join('');
-    }
-  }
-
-  if (activeWrap) {
-    if (draftConfigData.interfaces.length === 0) {
-      activeWrap.innerHTML = '<span class="help-text" style="color: var(--color-warning);">No interfaces selected. Select at least two interfaces to reflect mDNS packets between networks.</span>';
-    } else {
-      activeWrap.innerHTML = draftConfigData.interfaces.map(name => `
-        <span class="iface-active-pill">
-          <i data-lucide="network" style="width: 13px; height: 13px; color: var(--color-primary);"></i>
-          <span>${escapeHtml(name)}</span>
-          <button type="button" onclick="removeConfiguredInterface('${escapeHtml(name)}')" title="Remove ${escapeHtml(name)}">
-            <i data-lucide="x"></i>
-          </button>
-        </span>
-      `).join('');
-    }
-  }
+  const container = document.getElementById('cfgMdnsInterfacesContainer');
+  renderInterfaceChipGrid(container, draftConfigData.interfaces || [], 'toggleInterfaceSelection');
 }
 
 function toggleInterfaceSelection(ifaceName) {
@@ -1894,47 +2303,12 @@ function toggleInterfaceSelection(ifaceName) {
   lucide.createIcons();
 }
 
-function removeConfiguredInterface(ifaceName) {
-  if (!draftConfigData) return;
-  draftConfigData.interfaces = draftConfigData.interfaces.filter(i => i !== ifaceName);
-  updateDirtyStateUI();
-  renderInterfacesSection();
-  renderRulesList();
-  lucide.createIcons();
-}
-
-function addCustomInterface() {
-  if (!draftConfigData) return;
-  const input = document.getElementById('customInterfaceInput');
-  if (!input) return;
-  const raw = input.value.trim();
-  if (!raw) return;
-
-  if (/\s|\/|\\/.test(raw)) {
-    showConfigFeedback('error', `Invalid interface name "${raw}": cannot contain whitespace or slashes.`);
-    return;
-  }
-
-  if (!draftConfigData.interfaces.includes(raw)) {
-    draftConfigData.interfaces.push(raw);
-  }
-  input.value = '';
-  updateDirtyStateUI();
-  renderInterfacesSection();
-  renderRulesList();
-  lucide.createIcons();
-}
-
 function renderGlobalPolicySection() {
   if (!draftConfigData) return;
-  const btnFwd = document.getElementById('btnDefaultForward');
-  const btnDrop = document.getElementById('btnDefaultDrop');
+  updateSegmentedActionButtons('btnDefaultForward', 'btnDefaultDrop', draftConfigData.default_action || 'forward');
   const chkRewrite = document.getElementById('cfgRewriteMixed');
   const chkKnown = document.getElementById('cfgForwardKnownAnswers');
 
-  const isFwd = draftConfigData.default_action !== 'drop';
-  if (btnFwd) btnFwd.classList.toggle('active', isFwd);
-  if (btnDrop) btnDrop.classList.toggle('active', !isFwd);
   if (chkRewrite) chkRewrite.checked = Boolean(draftConfigData.rewrite_mixed_packets);
   if (chkKnown) chkKnown.checked = Boolean(draftConfigData.forward_known_answers);
 }
@@ -2054,29 +2428,23 @@ function renderRulesList() {
   }
 
   const candidateIfaces = allKnownInterfaceNames();
+  const sectionOpts = [
+    { val: 'any', label: '* (Any)' },
+    { val: 'questions', label: 'Questions Only' },
+    { val: 'answers', label: 'Answers Only' },
+  ];
 
   listEl.innerHTML = rules.map((rule, idx) => {
     const isFwd = rule.action !== 'drop';
     const srcList = normalizeEndpointList(rule.src);
     const dstList = normalizeEndpointList(rule.dst);
 
-    // Include any rule-specific custom interfaces so they remain visible as pills
-    const srcCandidates = Array.from(new Set([...candidateIfaces, ...srcList.filter(i => i !== '*')]));
-    const dstCandidates = Array.from(new Set([...candidateIfaces, ...dstList.filter(i => i !== '*')]));
+    const srcPillsHtml = renderInterfacePills(candidateIfaces, srcList, (iface) => `toggleRuleInterface(${idx}, 'src', '${escapeHtml(iface)}')`);
+    const dstPillsHtml = renderInterfacePills(candidateIfaces, dstList, (iface) => `toggleRuleInterface(${idx}, 'dst', '${escapeHtml(iface)}')`);
 
-    const srcPillsHtml = [
-      `<span class="rule-iface-pill ${srcList.includes('*') ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'src', '*')">* (Any)</span>`,
-      ...srcCandidates.map(iface => `
-        <span class="rule-iface-pill ${!srcList.includes('*') && srcList.includes(iface) ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'src', '${escapeHtml(iface)}')">${escapeHtml(iface)}</span>
-      `),
-    ].join('');
-
-    const dstPillsHtml = [
-      `<span class="rule-iface-pill ${dstList.includes('*') ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'dst', '*')">* (Any)</span>`,
-      ...dstCandidates.map(iface => `
-        <span class="rule-iface-pill ${!dstList.includes('*') && dstList.includes(iface) ? 'active' : ''}" onclick="toggleRuleInterface(${idx}, 'dst', '${escapeHtml(iface)}')">${escapeHtml(iface)}</span>
-      `),
-    ].join('');
+    const sectionPillsHtml = sectionOpts.map(s => `
+      <span class="rule-iface-pill ${rule.section === s.val ? 'active' : ''}" onclick="setRuleSection(${idx}, '${s.val}')">${s.label}</span>
+    `).join('');
 
     const serviceTagsHtml = (rule.services || []).map((svc, tIdx) => `
       <span class="pattern-tag">
@@ -2093,9 +2461,10 @@ function renderRulesList() {
     `).join('');
 
     const highlightClass = highlightedRuleIndex === idx ? 'highlight-new' : '';
+    const disabledClass = rule.disabled ? 'rule-disabled' : '';
 
     return `
-      <div class="rule-card ${isFwd ? 'rule-forward' : 'rule-drop'} ${highlightClass}"
+      <div class="rule-card ${isFwd ? 'rule-forward' : 'rule-drop'} ${disabledClass} ${highlightClass}"
            id="configRuleCard_${idx}"
            draggable="true"
            ondragstart="onRuleDragStart(event, ${idx})"
@@ -2109,17 +2478,13 @@ function renderRulesList() {
               <i data-lucide="grip-vertical"></i>
             </span>
             <span class="rule-index-badge">Rule #${idx + 1}</span>
+            <label class="switch" title="${rule.disabled ? 'Enable rule' : 'Disable rule'}">
+              <input type="checkbox" ${!rule.disabled ? 'checked' : ''} onchange="toggleRuleDisabled(${idx}, this.checked)">
+              <span class="slider round"></span>
+            </label>
             <div class="rule-action-pill-group">
               <button type="button" class="rule-action-opt forward ${isFwd ? 'active' : ''}" onclick="setRuleAction(${idx}, 'forward')">Forward</button>
               <button type="button" class="rule-action-opt drop ${!isFwd ? 'active' : ''}" onclick="setRuleAction(${idx}, 'drop')">Drop</button>
-            </div>
-            <div style="display: inline-flex; align-items: center; gap: 6px;">
-              <span class="rule-field-label" style="margin: 0;">Section:</span>
-              <select class="filter-select select-sm" style="width: auto; min-width: 135px;" onchange="setRuleSection(${idx}, this.value)">
-                <option value="any" ${rule.section === 'any' ? 'selected' : ''}>Any (All Records)</option>
-                <option value="questions" ${rule.section === 'questions' ? 'selected' : ''}>Questions Only</option>
-                <option value="answers" ${rule.section === 'answers' ? 'selected' : ''}>Answers Only</option>
-              </select>
             </div>
           </div>
           <div class="rule-top-right">
@@ -2139,6 +2504,8 @@ function renderRulesList() {
         </div>
 
         <div class="rule-body-grid">
+          ${renderRuleDescriptionField(rule.description, `updateRuleDescription(${idx}, this.value)`)}
+
           <div class="rule-field-group">
             <label class="rule-field-label">
               <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
@@ -2153,6 +2520,14 @@ function renderRulesList() {
               <span>Egress Destination Interface (dst)</span>
             </label>
             <div class="rule-iface-selector">${dstPillsHtml}</div>
+          </div>
+
+          <div class="rule-field-group" style="grid-column: 1 / -1;">
+            <label class="rule-field-label">
+              <i data-lucide="layers" style="width: 13px; height: 13px;"></i>
+              <span>Packet Section</span>
+            </label>
+            <div class="rule-iface-selector">${sectionPillsHtml}</div>
           </div>
 
           <div class="rule-field-group">
@@ -2256,33 +2631,34 @@ function setRuleAction(idx, action) {
   lucide.createIcons();
 }
 
+function toggleRuleDisabled(idx, isEnabled) {
+  if (!draftConfigData || !draftConfigData.rules[idx]) return;
+  draftConfigData.rules[idx].disabled = !isEnabled;
+  updateDirtyStateUI();
+  renderRulesList();
+  lucide.createIcons();
+}
+
+function updateRuleDescription(idx, val) {
+  if (!draftConfigData || !draftConfigData.rules[idx]) return;
+  const str = String(val || '');
+  draftConfigData.rules[idx].description = str.trim().length > 0 ? str : null;
+  updateDirtyStateUI();
+}
+
 function setRuleSection(idx, section) {
   if (!draftConfigData || !draftConfigData.rules[idx]) return;
   draftConfigData.rules[idx].section = (section === 'questions' || section === 'answers') ? section : 'any';
   updateDirtyStateUI();
+  renderRulesList();
+  lucide.createIcons();
 }
 
 function toggleRuleInterface(idx, field, iface) {
   if (!draftConfigData || !draftConfigData.rules[idx]) return;
   const rule = draftConfigData.rules[idx];
-  let list = normalizeEndpointList(rule[field]);
-
-  if (iface === '*') {
-    list = ['*'];
-  } else {
-    list = list.filter(item => item !== '*');
-    const pos = list.indexOf(iface);
-    if (pos >= 0) {
-      list.splice(pos, 1);
-    } else {
-      list.push(iface);
-    }
-    if (list.length === 0) {
-      list = ['*'];
-    }
-  }
-
-  rule[field] = serializeEndpointValue(list);
+  const next = toggleWildcardList(normalizeEndpointList(rule[field]), iface);
+  rule[field] = serializeEndpointValue(next);
   updateDirtyStateUI();
   renderRulesList();
   lucide.createIcons();
@@ -2544,6 +2920,12 @@ function generateClientSideYamlPreview(cfg) {
     cfg.rules.forEach((rule, idx) => {
       lines.push(`  # Rule #${idx + 1}`);
       lines.push(`  - action: ${yamlQuoteScalar(rule.action || 'forward')}`);
+      if (rule.disabled) {
+        lines.push('    disabled: true');
+      }
+      if (rule.description && rule.description.trim()) {
+        lines.push(`    description: ${yamlQuoteScalar(rule.description.trim())}`);
+      }
       if (rule.section && rule.section !== 'any') {
         lines.push(`    section: ${yamlQuoteScalar(rule.section)}`);
       }
@@ -2589,7 +2971,16 @@ function generateClientSideYamlPreview(cfg) {
       lines.push('  rules:');
       cfg.ssdp.rules.forEach(r => {
         lines.push(`    - action: ${yamlQuoteScalar(r.action || 'allow')}`);
-        if (r.method) lines.push(`      method: ${yamlQuoteScalar(r.method)}`);
+        if (r.disabled) lines.push('      disabled: true');
+        if (r.description && r.description.trim()) {
+          lines.push(`      description: ${yamlQuoteScalar(r.description.trim())}`);
+        }
+        const methods = normalizeSsdpMethodArray(r.method);
+        if (methods.length === 1) {
+          lines.push(`      method: ${yamlQuoteScalar(methods[0])}`);
+        } else if (methods.length > 1) {
+          lines.push(`      method: [${methods.map(yamlQuoteScalar).join(', ')}]`);
+        }
         if (Array.isArray(r.from) && r.from.length > 0) {
           lines.push(`      from: [${r.from.map(yamlQuoteScalar).join(', ')}]`);
         }
@@ -2711,6 +3102,7 @@ async function createQuickRuleFromHistory(btnEl, event) {
 
   const draftRule = {
     action: targetAction,
+    disabled: false,
     section: (section === 'questions' || section === 'answers') ? section : 'any',
     src: srcIface || '*',
     dst: '*',

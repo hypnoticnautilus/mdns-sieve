@@ -31,23 +31,20 @@
 
   <!-- Main Container -->
   <div class="container">
-    <!-- Header -->
+    <!-- Sticky Navigation Bar -->
     <header class="main-header">
-      <div class="branding">
+      <button type="button" class="branding branding-btn" onclick="toggleModal('infoModal', true)" title="About & Daemon Info">
         <div class="logo-box">
           <i data-lucide="filter" class="logo-icon"></i>
         </div>
-        <div>
-          <h1>mDNS Sieve</h1>
-          <p class="subtitle">Filtering mDNS Reflector</p>
-        </div>
-      </div>
+        <span class="brand-title">mDNS Sieve</span>
+      </button>
 
-      <!-- View Navigation Tabs -->
+      <!-- Centered View Navigation Tabs -->
       <nav class="view-nav">
         <button id="viewBtnLive" class="view-nav-btn active" onclick="switchMainView('live')">
           <i data-lucide="gauge"></i>
-          <span>Live Dashboard</span>
+          <span>Dashboard</span>
         </button>
         <button id="viewBtnHistory" class="view-nav-btn" onclick="switchMainView('history')">
           <i data-lucide="history"></i>
@@ -59,7 +56,7 @@
         </button>
         <button id="viewBtnConfig" class="view-nav-btn" onclick="switchMainView('config')">
           <i data-lucide="sliders"></i>
-          <span>Configuration</span>
+          <span>Settings</span>
           <span id="configDirtyBadge" class="dirty-dot hidden" title="Unsaved configuration changes"></span>
         </button>
       </nav>
@@ -77,106 +74,116 @@
           </div>
         </div>
 
-        <!-- Auto-Refresh Control -->
-        <div class="refresh-control">
-          <label class="switch">
-            <input type="checkbox" id="autoRefreshToggle" checked>
-            <span class="slider round"></span>
-          </label>
-          <span class="refresh-label">Auto-Refresh</span>
-        </div>
-
         <!-- Refresh Now Button -->
-        <button id="refreshBtn" onclick="refreshData()" class="btn btn-secondary" title="Refresh Now">
+        <button id="refreshBtn" onclick="refreshData()" class="btn btn-icon" title="Refresh Now">
+          <i data-lucide="rotate-cw"></i>
+        </button>
+
+        <!-- Auto-Refresh Toggle Icon Button -->
+        <button id="autoRefreshBtn" onclick="toggleAutoRefresh()" class="btn btn-icon auto-refresh-on" title="Auto-Refresh: On (10s)">
           <i data-lucide="refresh-cw"></i>
-          <span>Refresh</span>
         </button>
 
-        <!-- Clear Stats Button -->
-        <button id="clearBtn" onclick="confirmClearStats()" class="btn btn-danger" title="Clear All Statistics">
-          <i data-lucide="trash-2"></i>
-          <span>Clear Stats</span>
-        </button>
-
-        <!-- Help Icon -->
-        <button onclick="toggleModal('helpModal', true)" class="btn btn-icon" title="Dashboard Help & Guide">
-          <i data-lucide="help-circle"></i>
-        </button>
-
-        <!-- Info Icon -->
-        <button onclick="toggleModal('infoModal', true)" class="btn btn-icon" title="About & Daemon Info">
-          <i data-lucide="info"></i>
-        </button>
-
-        <!-- Settings Icon -->
-        <button onclick="toggleModal('settingsModal', true)" class="btn btn-icon" title="Dashboard Settings">
-          <i data-lucide="settings"></i>
-        </button>
+        <!-- Auto-Refresh Interval Dropdown -->
+        <div class="interval-picker">
+          <button id="refreshIntervalBtn" class="btn btn-secondary btn-interval" title="Configure Auto-Refresh Interval">
+            <span id="refreshIntervalLabel">10s</span>
+            <i data-lucide="chevron-down" style="width: 14px; height: 14px;"></i>
+          </button>
+          <div id="refreshIntervalMenu" class="dropdown-menu hidden">
+            <button onclick="setAutoRefreshInterval(2)" class="dropdown-item" data-interval="2">2 seconds</button>
+            <button onclick="setAutoRefreshInterval(5)" class="dropdown-item" data-interval="5">5 seconds</button>
+            <button onclick="setAutoRefreshInterval(10)" class="dropdown-item" data-interval="10">10 seconds</button>
+            <button onclick="setAutoRefreshInterval(30)" class="dropdown-item" data-interval="30">30 seconds</button>
+            <button onclick="setAutoRefreshInterval(60)" class="dropdown-item" data-interval="60">60 seconds</button>
+          </div>
+        </div>
       </div>
     </header>
 
     <!-- Live Dashboard View Container -->
     <div id="liveDashboardView">
       <main class="dashboard-grid">
-        <!-- Row 1: Metrics Cards -->
-        <section class="metrics-row">
-          <!-- Total Messages -->
-          <div class="metric-card" id="cardTotal">
-            <div class="metric-header">
-              <span class="metric-title">Total Messages</span>
-              <div class="metric-icon-box blue"><i data-lucide="activity"></i></div>
-            </div>
-            <div class="metric-value" id="valTotal">0</div>
-            <div class="sparkline-container">
-              <canvas id="sparklineTotal" height="30"></canvas>
+        <!-- mDNS Dashboard Section -->
+        <section class="dashboard-card dashboard-section">
+          <div class="card-header dashboard-section-header">
+            <div>
+              <h2>mDNS</h2>
+              <span class="card-subtitle">Multicast DNS traffic breakdown and real-time stacked rate</span>
             </div>
           </div>
+          <div class="dashboard-section-body">
+            <div class="summary-numbers-row">
+              <div class="summary-stat">
+                <span class="summary-stat-label">Total</span>
+                <span class="summary-stat-value" id="valMdnsTotal">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm forwarded"></span> Forwarded</span>
+                <span class="summary-stat-value text-green" id="valMdnsForwarded">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm partially-forwarded"></span> Partially Forwarded</span>
+                <span class="summary-stat-value text-yellow" id="valMdnsPartiallyForwarded">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm dropped"></span> Dropped</span>
+                <span class="summary-stat-value text-red" id="valMdnsDropped">0</span>
+              </div>
+            </div>
 
-          <!-- Forwarded Messages -->
-          <div class="metric-card" id="cardForwarded">
-            <div class="metric-header">
-              <span class="metric-title">Forwarded</span>
-              <div class="metric-icon-box green"><i data-lucide="arrow-up-right"></i></div>
+            <div class="segment-bar" id="mdnsSegmentBar" title="No mDNS traffic recorded yet">
+              <div class="segment-fill forwarded" id="mdnsSegForwarded" style="width: 0%;"></div>
+              <div class="segment-fill partially-forwarded" id="mdnsSegPartial" style="width: 0%;"></div>
+              <div class="segment-fill dropped" id="mdnsSegDropped" style="width: 0%;"></div>
             </div>
-            <div class="metric-value" id="valForwarded">0</div>
-            <div class="sparkline-container">
-              <canvas id="sparklineForwarded" height="30"></canvas>
-            </div>
-          </div>
 
-          <!-- Partially Forwarded Messages -->
-          <div class="metric-card" id="cardPartiallyForwarded">
-            <div class="metric-header">
-              <span class="metric-title">Partially Forwarded</span>
-              <div class="metric-icon-box yellow"><i data-lucide="git-branch"></i></div>
-            </div>
-            <div class="metric-value" id="valPartiallyForwarded">0</div>
-            <div class="sparkline-container">
-              <canvas id="sparklinePartiallyForwarded" height="30"></canvas>
-            </div>
-          </div>
-
-          <!-- Dropped Messages -->
-          <div class="metric-card" id="cardDropped">
-            <div class="metric-header">
-              <span class="metric-title">Dropped</span>
-              <div class="metric-icon-box red"><i data-lucide="ban"></i></div>
-            </div>
-            <div class="metric-value" id="valDropped">0</div>
-            <div class="sparkline-container">
-              <canvas id="sparklineDropped" height="30"></canvas>
+            <div class="chart-container dashboard-chart-container">
+              <canvas id="mdnsMetricsChart"></canvas>
             </div>
           </div>
         </section>
 
-        <!-- Row 2: Traffic Chart -->
-        <section class="chart-section dashboard-card">
-          <div class="card-header">
-            <h2>Network Traffic Trends (Real-Time)</h2>
-            <span class="card-subtitle">Message rates per polling interval across all interfaces</span>
+        <!-- SSDP Dashboard Section -->
+        <section class="dashboard-card dashboard-section">
+          <div class="card-header dashboard-section-header">
+            <div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <h2>SSDP</h2>
+                <span id="ssdpDashboardStatusBadge" class="badge hidden">Disabled</span>
+              </div>
+              <span class="card-subtitle">Simple Service Discovery Protocol traffic breakdown and real-time stacked rate</span>
+            </div>
           </div>
-          <div class="chart-container">
-            <canvas id="metricsChart"></canvas>
+          <div class="dashboard-section-body">
+            <div class="summary-numbers-row">
+              <div class="summary-stat">
+                <span class="summary-stat-label">Total</span>
+                <span class="summary-stat-value" id="valSsdpTotal">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm forwarded"></span> Forwarded</span>
+                <span class="summary-stat-value text-green" id="valSsdpForwarded">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm partially-forwarded"></span> Partially Forwarded</span>
+                <span class="summary-stat-value text-yellow" id="valSsdpPartiallyForwarded">0</span>
+              </div>
+              <div class="summary-stat">
+                <span class="summary-stat-label"><span class="disp-dot sm dropped"></span> Dropped</span>
+                <span class="summary-stat-value text-red" id="valSsdpDropped">0</span>
+              </div>
+            </div>
+
+            <div class="segment-bar" id="ssdpSegmentBar" title="No SSDP traffic recorded yet">
+              <div class="segment-fill forwarded" id="ssdpSegForwarded" style="width: 0%;"></div>
+              <div class="segment-fill partially-forwarded" id="ssdpSegPartial" style="width: 0%;"></div>
+              <div class="segment-fill dropped" id="ssdpSegDropped" style="width: 0%;"></div>
+            </div>
+
+            <div class="chart-container dashboard-chart-container">
+              <canvas id="ssdpMetricsChart"></canvas>
+            </div>
           </div>
         </section>
       </main>
@@ -189,21 +196,6 @@
           <div class="history-title-group">
             <h2>SSDP Message History</h2>
             <span class="card-subtitle">Chronological record of received SSDP packets and per-interface dispositions</span>
-          </div>
-          <div class="history-header-actions">
-            <div class="disp-legend">
-              <span class="disp-legend-item"><span class="disp-dot forwarded"></span> Forwarded</span>
-              <span class="disp-legend-item"><span class="disp-dot partially-forwarded"></span> Partially Forwarded</span>
-              <span class="disp-legend-item"><span class="disp-dot dropped"></span> Dropped</span>
-            </div>
-            <button onclick="loadSsdpHistory(1)" class="btn btn-secondary" title="Refresh SSDP History">
-              <i data-lucide="refresh-cw"></i>
-              <span>Refresh</span>
-            </button>
-            <button onclick="resetSsdpFilters()" class="btn btn-secondary" title="Reset Filters to Default">
-              <i data-lucide="rotate-ccw"></i>
-              <span>Reset</span>
-            </button>
           </div>
         </div>
 
@@ -219,35 +211,24 @@
               <i data-lucide="monitor" class="search-icon"></i>
               <input type="text" id="ssdpSrcIpFilter" placeholder="Filter by source IP (e.g. 192.168.1.50)..." onkeydown="if(event.key==='Enter') loadSsdpHistory(1)">
             </div>
-            <button onclick="loadSsdpHistory(1)" class="btn btn-primary">
-              <i data-lucide="search"></i>
-              <span>Search</span>
-            </button>
+            <div class="history-search-actions">
+              <button type="button" onclick="loadSsdpHistory(1)" class="btn btn-primary">
+                <i data-lucide="search"></i>
+                <span>Search</span>
+              </button>
+              <button type="button" onclick="resetSsdpHistoryFilters()" class="btn btn-secondary" title="Clear all SSDP filters">
+                <i data-lucide="rotate-ccw"></i>
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
 
-          <!-- Dropdown Selectors Row -->
+          <!-- Multi-Select Dropdown Row (ordered to match table columns, Time Range at far right) -->
           <div class="filter-controls-group">
-            <select id="ssdpInterfaceFilter" onchange="loadSsdpHistory(1)" class="filter-select">
-              <option value="">All Ingress Interfaces</option>
-            </select>
-
-            <select id="ssdpDstInterfaceFilter" onchange="loadSsdpHistory(1)" class="filter-select">
-              <option value="">All Destination Interfaces</option>
-            </select>
-
-            <select id="ssdpDispositionFilter" onchange="loadSsdpHistory(1)" class="filter-select">
-              <option value="">All Dispositions</option>
-              <option value="0">Forwarded</option>
-              <option value="1">Partially Forwarded</option>
-              <option value="2">Dropped</option>
-            </select>
-
-            <select id="ssdpMethodFilter" onchange="loadSsdpHistory(1)" class="filter-select">
-              <option value="">All Methods</option>
-              <option value="M-SEARCH">M-SEARCH</option>
-              <option value="NOTIFY">NOTIFY</option>
-              <option value="RESPONSE">RESPONSE (200 OK)</option>
-            </select>
+            <div id="ssdpDispositionMulti" class="multi-select"></div>
+            <div id="ssdpInterfaceMulti" class="multi-select"></div>
+            <div id="ssdpDstInterfaceMulti" class="multi-select"></div>
+            <div id="ssdpMethodMulti" class="multi-select"></div>
 
             <select id="ssdpTimePreset" onchange="onSsdpPresetChange()" class="filter-select">
               <option value="15m">Last 15 Minutes</option>
@@ -278,20 +259,17 @@
           <table class="history-table">
             <thead>
               <tr>
-                <th style="width: 36px;"></th>
-                <th style="width: 56px; text-align: center;">Status</th>
-                <th style="width: 165px;">Timestamp</th>
+                <th style="width: 115px;">Timestamp</th>
                 <th style="width: 130px;">Source IP</th>
                 <th style="width: 95px;">Ingress</th>
+                <th style="width: 145px;">Egress</th>
                 <th style="width: 125px;">Method</th>
-                <th style="width: 145px;">Forwarded To</th>
-                <th>ST / NT &amp; USN</th>
-                <th style="width: 80px; text-align: right;">Action</th>
+                <th>Service</th>
               </tr>
             </thead>
             <tbody id="ssdpHistoryTableBody">
               <tr>
-                <td colspan="9" class="table-empty">Loading SSDP message history...</td>
+                <td colspan="6" class="table-empty">Loading SSDP message history...</td>
               </tr>
             </tbody>
           </table>
@@ -339,21 +317,6 @@
             <h2>mDNS Message History</h2>
             <span class="card-subtitle">Chronological record of received mDNS packets and per-record dispositions</span>
           </div>
-          <div class="history-header-actions">
-            <div class="disp-legend">
-              <span class="disp-legend-item"><span class="disp-dot forwarded"></span> Forwarded</span>
-              <span class="disp-legend-item"><span class="disp-dot partially-forwarded"></span> Partially Forwarded</span>
-              <span class="disp-legend-item"><span class="disp-dot dropped"></span> Dropped</span>
-            </div>
-            <button onclick="loadHistoryData(1)" class="btn btn-secondary" title="Refresh Message History">
-              <i data-lucide="refresh-cw"></i>
-              <span>Refresh</span>
-            </button>
-            <button onclick="resetHistoryFilters()" class="btn btn-secondary" title="Reset Filters to Default">
-              <i data-lucide="rotate-ccw"></i>
-              <span>Reset</span>
-            </button>
-          </div>
         </div>
 
         <!-- Filter Bar -->
@@ -368,34 +331,24 @@
               <i data-lucide="monitor" class="search-icon"></i>
               <input type="text" id="historySrcIpFilter" placeholder="Filter by source IP (e.g. 192.168.1.50)..." onkeydown="if(event.key==='Enter') loadHistoryData(1)">
             </div>
-            <button onclick="loadHistoryData(1)" class="btn btn-primary">
-              <i data-lucide="search"></i>
-              <span>Search</span>
-            </button>
+            <div class="history-search-actions">
+              <button type="button" onclick="loadHistoryData(1)" class="btn btn-primary">
+                <i data-lucide="search"></i>
+                <span>Search</span>
+              </button>
+              <button type="button" onclick="resetHistoryFilters()" class="btn btn-secondary" title="Clear all mDNS filters">
+                <i data-lucide="rotate-ccw"></i>
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
 
-          <!-- Dropdown Selectors Row -->
+          <!-- Multi-Select Dropdown Row (ordered to match table columns, Time Range at far right) -->
           <div class="filter-controls-group">
-            <select id="historyInterfaceFilter" onchange="loadHistoryData(1)" class="filter-select">
-              <option value="">All Ingress Interfaces</option>
-            </select>
-
-            <select id="historyDstInterfaceFilter" onchange="loadHistoryData(1)" class="filter-select">
-              <option value="">All Destination Interfaces</option>
-            </select>
-
-            <select id="historyDispositionFilter" onchange="loadHistoryData(1)" class="filter-select">
-              <option value="">All Dispositions</option>
-              <option value="1">Forwarded</option>
-              <option value="2">Partially Forwarded</option>
-              <option value="0">Dropped</option>
-            </select>
-
-            <select id="historyTypeFilter" onchange="loadHistoryData(1)" class="filter-select">
-              <option value="">All Packet Types</option>
-              <option value="0">Queries</option>
-              <option value="1">Responses</option>
-            </select>
+            <div id="historyDispositionMulti" class="multi-select"></div>
+            <div id="historyInterfaceMulti" class="multi-select"></div>
+            <div id="historyDstInterfaceMulti" class="multi-select"></div>
+            <div id="historyTypeMulti" class="multi-select"></div>
 
             <select id="historyTimePreset" onchange="onHistoryPresetChange()" class="filter-select">
               <option value="15m">Last 15 Minutes</option>
@@ -426,19 +379,17 @@
           <table class="history-table">
             <thead>
               <tr>
-                <th style="width: 36px;"></th>
-                <th style="width: 56px; text-align: center;">Status</th>
-                <th style="width: 165px;">Timestamp</th>
+                <th style="width: 115px;">Timestamp</th>
                 <th style="width: 130px;">Source IP</th>
                 <th style="width: 95px;">Ingress</th>
+                <th style="width: 145px;">Egress</th>
                 <th style="width: 95px;">Type</th>
-                <th style="width: 145px;">Forwarded To</th>
-                <th>Queries &amp; Resource Records</th>
+                <th>Records</th>
               </tr>
             </thead>
             <tbody id="historyTableBody">
               <tr>
-                <td colspan="8" class="table-empty">Loading message history...</td>
+                <td colspan="6" class="table-empty">Loading message history...</td>
               </tr>
             </tbody>
           </table>
@@ -533,53 +484,27 @@
         <button onclick="hideConfigFeedback()" class="btn-banner-close" title="Dismiss"><i data-lucide="x"></i></button>
       </div>
 
-      <!-- Row 1: Network Interfaces & Global Routing Policy -->
-      <div class="config-grid-two">
-        <!-- Card 1: Network Interfaces -->
-        <section class="dashboard-card config-card">
+      <!-- Full-Width Settings Sections -->
+      <div class="config-sections-stack">
+        <!-- Section 1: mDNS Reflector & Filtering Rules -->
+        <section id="mdnsReflectorSection" class="dashboard-card config-card">
           <div class="card-header config-card-header">
-            <div>
-              <h2>Network Interfaces</h2>
-              <span class="card-subtitle">Physical or virtual interfaces bound for mDNS multicast reflection</span>
-            </div>
-            <button onclick="loadSystemInterfaces()" class="btn btn-icon btn-sm" title="Rescan System Interfaces">
-              <i data-lucide="refresh-cw"></i>
-            </button>
-          </div>
-          <div class="config-card-body">
-            <div class="config-field-block">
-              <label class="config-label">Detected System Interfaces</label>
-              <p class="help-text" style="margin-bottom: 10px;">Click an interface chip to toggle whether mDNS Sieve listens and reflects on it.</p>
-              <div id="detectedInterfacesContainer" class="iface-chips-wrap">
-                <span class="help-text">Scanning system interfaces...</span>
+            <div class="config-card-header-left">
+              <button type="button" class="btn-collapse-card" onclick="toggleReflectorCardCollapse('mdnsReflectorSection')" aria-expanded="true" aria-label="Collapse mDNS Reflector section" title="Collapse / Expand">
+                <i data-lucide="chevron-down" class="collapse-chevron"></i>
+              </button>
+              <div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <h2>mDNS Reflector (224.0.0.251:5353)</h2>
+                  <span id="configRulesCountBadge" class="badge">0 rules</span>
+                </div>
+                <span class="card-subtitle">Reflect and filter mDNS queries and responses across interfaces</span>
               </div>
-            </div>
-
-            <div class="config-field-block" style="margin-top: 18px;">
-              <label class="config-label">Active Configured Interfaces</label>
-              <div id="activeInterfacesContainer" class="iface-chips-wrap" style="margin-bottom: 10px;"></div>
-              <div class="custom-iface-input-row">
-                <input type="text" id="customInterfaceInput" class="config-input" placeholder="Add custom interface (e.g. br0, eth0.10, wlan1)..." onkeydown="if(event.key==='Enter'){event.preventDefault(); addCustomInterface();}">
-                <button onclick="addCustomInterface()" class="btn btn-secondary">
-                  <i data-lucide="plus"></i>
-                  <span>Add</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Card 2: Global Routing Policy -->
-        <section class="dashboard-card config-card">
-          <div class="card-header config-card-header">
-            <div>
-              <h2>Global Routing Policy</h2>
-              <span class="card-subtitle">Default fallback disposition and packet rewriting behavior</span>
             </div>
           </div>
           <div class="config-card-body">
             <div class="config-field-block">
-              <label class="config-label">Default Fallback Action (When No Rules Match)</label>
+              <label class="config-label">mDNS Default Action (When No Rules Match)</label>
               <div class="segmented-action-group">
                 <button type="button" id="btnDefaultForward" class="seg-action-btn forward active" onclick="setConfigDefaultAction('forward')">
                   <i data-lucide="check-circle"></i>
@@ -596,6 +521,14 @@
                   </div>
                 </button>
               </div>
+            </div>
+
+            <div class="config-field-block" style="margin-bottom: 18px;">
+              <label class="config-label">mDNS Interfaces</label>
+              <div id="cfgMdnsInterfacesContainer" class="iface-chips-wrap">
+                <span class="help-text">Scanning system interfaces...</span>
+              </div>
+              <p class="help-text">Select at least two interfaces to reflect mDNS packets between networks.</p>
             </div>
 
             <div class="config-toggle-list">
@@ -621,80 +554,148 @@
                 </label>
               </div>
             </div>
+
+            <div class="config-subsection">
+              <div class="config-subsection-header">
+                <div>
+                  <h3>mDNS Filtering Rules</h3>
+                  <span class="card-subtitle" style="margin-top: 2px;">Processed in order from top to bottom — the first matching enabled rule wins. Drag rules by the handle or use arrow buttons to reorder.</span>
+                </div>
+                <button type="button" onclick="addConfigRule()" class="btn btn-primary">
+                  <i data-lucide="plus"></i>
+                  <span>Add Rule</span>
+                </button>
+              </div>
+              <div id="configRulesList" class="rules-list-container"></div>
+            </div>
           </div>
         </section>
-      </div>
 
-      <!-- Row 2: Filtering Rules Builder -->
-      <section class="dashboard-card config-card config-rules-section">
-        <div class="card-header config-card-header">
-          <div>
-            <div style="display: flex; align-items: center; gap: 10px;">
-              <h2>Filtering Rules</h2>
-              <span id="configRulesCountBadge" class="badge">0 rules</span>
+        <!-- Section 2: SSDP Reflector & Filtering Rules -->
+        <section id="ssdpReflectorSection" class="dashboard-card config-card">
+          <div class="card-header config-card-header">
+            <div class="config-card-header-left">
+              <button type="button" class="btn-collapse-card" onclick="toggleReflectorCardCollapse('ssdpReflectorSection')" aria-expanded="true" aria-label="Collapse SSDP Reflector section" title="Collapse / Expand">
+                <i data-lucide="chevron-down" class="collapse-chevron"></i>
+              </button>
+              <div>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <h2>SSDP Reflector (239.255.255.250:1900)</h2>
+                  <span id="ssdpRulesCountBadge" class="badge">0 rules</span>
+                </div>
+                <span class="card-subtitle">Reflect SSDP discovery and announcements across interfaces</span>
+              </div>
             </div>
-            <span class="card-subtitle">Processed in order from top to bottom — the first matching rule wins. Drag rules by the handle or use arrow buttons to reorder.</span>
+            <label class="switch" title="Enable or disable SSDP reflection">
+              <input type="checkbox" id="cfgSsdpEnabled" onchange="onSsdpConfigChange()">
+              <span class="slider round"></span>
+            </label>
           </div>
-          <div style="display: flex; gap: 8px;">
-            <button onclick="addConfigRule()" class="btn btn-primary">
-              <i data-lucide="plus"></i>
-              <span>Add Rule</span>
-            </button>
-          </div>
-        </div>
-        <div class="config-card-body">
-          <div id="configRulesList" class="rules-list-container"></div>
-        </div>
-      </section>
+          <div class="config-card-body">
+            <div class="config-field-block">
+              <label class="config-label">SSDP Default Action (When No Rules Match)</label>
+              <div class="segmented-action-group">
+                <button type="button" id="btnSsdpDefaultForward" class="seg-action-btn forward active" onclick="setSsdpDefaultAction('forward')">
+                  <i data-lucide="check-circle"></i>
+                  <div>
+                    <div class="seg-title">Forward by Default</div>
+                    <div class="seg-desc">Allow SSDP packets unless matched by a Deny rule</div>
+                  </div>
+                </button>
+                <button type="button" id="btnSsdpDefaultDrop" class="seg-action-btn drop" onclick="setSsdpDefaultAction('drop')">
+                  <i data-lucide="shield-off"></i>
+                  <div>
+                    <div class="seg-title">Drop by Default</div>
+                    <div class="seg-desc">Block SSDP traffic unless matched by an Allow rule</div>
+                  </div>
+                </button>
+              </div>
+            </div>
 
-      <!-- Row 3: Database Telemetry & Web Server Settings -->
-      <div class="config-grid-two">
-        <!-- Card 1: Telemetry & History Database -->
+            <div class="config-field-block">
+              <label class="config-label">SSDP Interfaces</label>
+              <div id="cfgSsdpInterfacesContainer" class="iface-chips-wrap"></div>
+              <p class="help-text">Select at least two interfaces to reflect SSDP traffic between them.</p>
+            </div>
+
+            <div class="config-subsection">
+              <div class="config-subsection-header">
+                <div>
+                  <h3>SSDP Filtering Rules</h3>
+                  <span class="card-subtitle" style="margin-top: 2px;">Processed in order from top to bottom — the first matching enabled rule wins.</span>
+                </div>
+                <button type="button" class="btn btn-primary" onclick="addSsdpRule()">
+                  <i data-lucide="plus"></i>
+                  <span>Add SSDP Rule</span>
+                </button>
+              </div>
+              <div id="cfgSsdpRulesContainer" class="rules-list-container"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 5: Telemetry & History Database -->
         <section class="dashboard-card config-card">
           <div class="card-header config-card-header">
             <div>
               <h2>Database &amp; Message History Tracking</h2>
               <span class="card-subtitle">SQLite persistence, retention window, and memory buffer flush settings</span>
             </div>
-            <label class="switch" title="Enable or disable SQLite message history tracking">
-              <input type="checkbox" id="cfgTrackingEnabled" onchange="onTrackingConfigChange()">
-              <span class="slider round"></span>
-            </label>
           </div>
-          <div class="config-card-body" id="cfgTrackingFieldsWrap">
-            <div class="config-form-grid">
-              <div class="form-group">
-                <label for="cfgTrackingRetention">Retention Period (days)</label>
-                <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="3650" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">Automatically prune messages older than this number of days.</p>
+          <div class="config-card-body">
+            <div class="config-toggle-row" style="margin-bottom: 16px;">
+              <div class="config-toggle-info">
+                <div class="config-toggle-title">Enable SQLite History Tracking</div>
+                <div class="config-toggle-desc">Persist packet telemetry, counters, and searchable message history to disk.</div>
               </div>
-              <div class="form-group">
-                <label for="cfgTrackingMaxRecords">Max Stored Messages (0 = unlimited)</label>
-                <input type="number" id="cfgTrackingMaxRecords" class="config-input" min="0" step="1000" value="50000" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">Maximum message rows retained in the SQLite database.</p>
+              <label class="switch" title="Enable or disable SQLite message history tracking">
+                <input type="checkbox" id="cfgTrackingEnabled" onchange="onTrackingConfigChange()">
+                <span class="slider round"></span>
+              </label>
+            </div>
+
+            <div id="cfgTrackingFieldsWrap">
+              <div class="config-form-grid">
+                <div class="form-group">
+                  <label for="cfgTrackingRetention">Retention Period (days)</label>
+                  <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="3650" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">Automatically prune messages older than this number of days.</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingMaxRecords">Max Stored Messages (0 = unlimited)</label>
+                  <input type="number" id="cfgTrackingMaxRecords" class="config-input" min="0" step="1000" value="50000" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">Maximum message rows retained in the SQLite database.</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingFlushInterval">Flush Interval (seconds)</label>
+                  <input type="number" id="cfgTrackingFlushInterval" class="config-input" min="1" max="86400" value="3600" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">How often buffered messages are flushed to disk (or every 200 packets).</p>
+                </div>
+                <div class="form-group">
+                  <label for="cfgTrackingDbPath">SQLite Database Path</label>
+                  <input type="text" id="cfgTrackingDbPath" class="config-input" value="/var/lib/mdns-sieve/responses.db" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">File path on the host where message telemetry is persisted.</p>
+                </div>
               </div>
-              <div class="form-group">
-                <label for="cfgTrackingFlushInterval">Flush Interval (seconds)</label>
-                <input type="number" id="cfgTrackingFlushInterval" class="config-input" min="1" max="86400" value="3600" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">How often buffered messages are flushed to disk (or every 200 packets).</p>
-              </div>
-              <div class="form-group">
-                <label for="cfgTrackingDbPath">SQLite Database Path</label>
-                <input type="text" id="cfgTrackingDbPath" class="config-input" value="/var/lib/mdns-sieve/responses.db" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                <p class="help-text">File path on the host where message telemetry is persisted.</p>
-              </div>
+            </div>
+
+            <div class="config-card-actions-footer">
+              <span class="help-text" style="margin: 0;">Reset dashboard packet counters and purge stored mDNS/SSDP message history.</span>
+              <button type="button" onclick="confirmClearStats()" class="btn btn-danger btn-sm" title="Clear Dashboard Counters &amp; Tracking Database">
+                <i data-lucide="trash-2"></i>
+                <span>Clear Stats</span>
+              </button>
             </div>
           </div>
         </section>
 
-        <!-- Card 2: Web Dashboard Server -->
+        <!-- Section 6: Web Dashboard Server -->
         <section class="dashboard-card config-card">
           <div class="card-header config-card-header">
             <div>
               <h2>Web Dashboard Server</h2>
               <span class="card-subtitle">HTTP bind address and port for this dashboard and JSON API</span>
             </div>
-            <span class="badge-status active"><span class="status-dot"></span> Enabled</span>
           </div>
           <div class="config-card-body">
             <div class="config-form-grid">
@@ -713,48 +714,6 @@
               <i data-lucide="info" style="width: 14px; height: 14px; flex-shrink: 0;"></i>
               <span>Changes to the web server host or port are saved to the YAML file immediately and take effect on the next daemon restart.</span>
             </p>
-          </div>
-        </section>
-
-        <!-- Card 3: SSDP Reflector -->
-        <section class="dashboard-card config-card">
-          <div class="card-header config-card-header">
-            <div>
-              <h2>SSDP Reflector (239.255.255.250:1900)</h2>
-              <span class="card-subtitle">Reflect SSDP discovery and announcements across interfaces</span>
-            </div>
-            <label class="toggle-switch" title="Enable or disable SSDP reflection">
-              <input type="checkbox" id="cfgSsdpEnabled" onchange="onSsdpConfigChange()">
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-          <div class="config-card-body">
-            <div class="config-form-grid">
-              <div class="form-group">
-                <label for="cfgSsdpDefaultAction">SSDP Default Action</label>
-                <select id="cfgSsdpDefaultAction" class="config-input" onchange="onSsdpConfigChange()">
-                  <option value="forward">Forward (allow unmatched)</option>
-                  <option value="drop">Drop (deny unmatched)</option>
-                </select>
-                <p class="help-text">Action taken when no SSDP rule matches a packet.</p>
-              </div>
-              <div class="form-group">
-                <label>SSDP Interfaces</label>
-                <div id="cfgSsdpInterfacesContainer" class="iface-chips-grid"></div>
-                <p class="help-text">Select at least two interfaces to reflect SSDP traffic between them.</p>
-              </div>
-            </div>
-
-            <div style="margin-top: 16px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                <label style="font-weight: 600;">SSDP Filtering Rules</label>
-                <button type="button" class="btn btn-secondary" onclick="addSsdpRule()">
-                  <i data-lucide="plus"></i>
-                  <span>Add SSDP Rule</span>
-                </button>
-              </div>
-              <div id="cfgSsdpRulesContainer"></div>
-            </div>
           </div>
         </section>
       </div>
@@ -835,64 +794,6 @@
       </div>
       <div class="modal-footer">
         <button onclick="toggleModal('infoModal', false)" class="btn btn-primary">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Help Modal -->
-  <div id="helpModal" class="modal-overlay hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2>Dashboard Help &amp; Guide</h2>
-        <button onclick="toggleModal('helpModal', false)" class="btn btn-icon"><i data-lucide="x"></i></button>
-      </div>
-      <div class="modal-body">
-        <h3>Network Traffic Graph</h3>
-        <p>The network traffic graph displays real-time message activity across all configured interfaces, tracking Total, Forwarded, Partially Forwarded, and Dropped mDNS messages over time.</p>
-
-        <h3>Message History &amp; Quick Rules</h3>
-        <p>The "Message History" view records every received mDNS message along with the disposition of every individual question and resource record inside it:</p>
-        <ul style="margin: 8px 0 12px 20px; font-size: 13px; color: var(--text-secondary); line-height: 1.6;">
-          <li><strong>Green Dot (Forwarded):</strong> Forwarded to all candidate destination interfaces.</li>
-          <li><strong>Yellow Dot (Partially Forwarded):</strong> Forwarded to a subset of destination interfaces, or packet had some records stripped while others were forwarded.</li>
-          <li><strong>Red Dot (Dropped):</strong> Blocked on all destination interfaces.</li>
-          <li><strong>+ Rule Button:</strong> Expand any message row and click <code>+ Rule</code> next to a Question or Resource Record to draft a filtering rule directly in the Configuration tab.</li>
-        </ul>
-
-        <h3>Configuration &amp; Live Hot-Reload</h3>
-        <p>Use the "Configuration" tab to manage network interfaces, global routing policies, ordered filtering rules, and database retention. Clicking <strong>Save &amp; Apply</strong> writes an atomic backup (<code>.bak</code>) and hot-reloads the daemon in memory.</p>
-
-        <h3>Top-Right Icon Controls</h3>
-        <p>The settings gear icon allows adjusting chart buffers and poll schedules locally. The info button exposes current connection profiles and version diagnostics.</p>
-      </div>
-      <div class="modal-footer">
-        <button onclick="toggleModal('helpModal', false)" class="btn btn-primary">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Settings Modal -->
-  <div id="settingsModal" class="modal-overlay hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h2>Dashboard Settings</h2>
-        <button onclick="toggleModal('settingsModal', false)" class="btn btn-icon"><i data-lucide="x"></i></button>
-      </div>
-      <div class="modal-body">
-        <div class="form-group">
-          <label for="setRefreshInterval">Poll Rate (seconds)</label>
-          <input type="number" id="setRefreshInterval" min="1" max="60" value="8">
-          <p class="help-text">How often the dashboard requests metrics from the HTTP server.</p>
-        </div>
-        <div class="form-group">
-          <label for="setChartWindow">Chart Display Window (data points)</label>
-          <input type="number" id="setChartWindow" min="10" max="100" value="30">
-          <p class="help-text">The number of historical rate samples shown on the line graph.</p>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button onclick="toggleModal('settingsModal', false)" class="btn btn-secondary">Cancel</button>
-        <button onclick="saveSettings()" class="btn btn-primary">Save Settings</button>
       </div>
     </div>
   </div>

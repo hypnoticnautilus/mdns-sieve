@@ -19,6 +19,7 @@ pub struct FlushTask {
     db: DatabaseManager,
     messages: Vec<MessageRecord>,
     stats: (u64, u64, u64, u64),
+    ssdp_stats: (u64, u64, u64, u64),
     prune_params: Option<(u32, usize)>,
 }
 
@@ -28,7 +29,17 @@ impl FlushTask {
             self.db.batch_insert_messages(&self.messages);
         }
         let (total, forwarded, partially_forwarded, dropped) = self.stats;
-        self.db.save_global_stats(total, forwarded, partially_forwarded, dropped);
+        let (s_total, s_forwarded, s_partially_forwarded, s_dropped) = self.ssdp_stats;
+        self.db.save_global_stats(
+            total,
+            forwarded,
+            partially_forwarded,
+            dropped,
+            s_total,
+            s_forwarded,
+            s_partially_forwarded,
+            s_dropped,
+        );
         if let Some((retention_days, max_records)) = self.prune_params {
             self.db.prune_old_records(retention_days, max_records);
         }
@@ -50,6 +61,11 @@ pub struct CommandServerManager {
     pub stats_partially_forwarded: u64,
     pub stats_dropped: u64,
 
+    pub ssdp_stats_total: u64,
+    pub ssdp_stats_forwarded: u64,
+    pub ssdp_stats_partially_forwarded: u64,
+    pub ssdp_stats_dropped: u64,
+
     pub db_manager: Option<DatabaseManager>,
     db_buffer_messages: Vec<MessageRecord>,
     last_flush_time: f64,
@@ -66,15 +82,23 @@ impl CommandServerManager {
         let mut stats_forwarded = 0;
         let mut stats_partially_forwarded = 0;
         let mut stats_dropped = 0;
+        let mut ssdp_stats_total = 0;
+        let mut ssdp_stats_forwarded = 0;
+        let mut ssdp_stats_partially_forwarded = 0;
+        let mut ssdp_stats_dropped = 0;
 
         if let Some(ref tc) = tracking_config {
             if tc.enabled {
                 let db = DatabaseManager::new(&tc.db_path);
-                let (t, f, pf, d) = db.load_global_stats();
+                let ((t, f, pf, d), (st, sf, spf, sd)) = db.load_global_stats();
                 stats_total = t;
                 stats_forwarded = f;
                 stats_partially_forwarded = pf;
                 stats_dropped = d;
+                ssdp_stats_total = st;
+                ssdp_stats_forwarded = sf;
+                ssdp_stats_partially_forwarded = spf;
+                ssdp_stats_dropped = sd;
                 db_manager = Some(db);
             }
         }
@@ -92,6 +116,10 @@ impl CommandServerManager {
             stats_forwarded,
             stats_partially_forwarded,
             stats_dropped,
+            ssdp_stats_total,
+            ssdp_stats_forwarded,
+            ssdp_stats_partially_forwarded,
+            ssdp_stats_dropped,
             db_manager,
             db_buffer_messages: Vec::new(),
             last_flush_time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
@@ -225,6 +253,25 @@ impl CommandServerManager {
         None
     }
 
+    pub fn record_ssdp_stats(&mut self, disposition: u8) -> Option<FlushTask> {
+        let web_enabled = self.config_server.as_ref().map(|c| !c.disabled).unwrap_or(true);
+        let tracking_enabled = self.tracking_config.as_ref().map(|c| c.enabled).unwrap_or(false);
+
+        if web_enabled || tracking_enabled {
+            self.ssdp_stats_total += 1;
+            match disposition {
+                0 => self.ssdp_stats_forwarded += 1,
+                1 => self.ssdp_stats_partially_forwarded += 1,
+                _ => self.ssdp_stats_dropped += 1,
+            }
+        }
+
+        if tracking_enabled && self.db_manager.is_some() {
+            return self.prepare_flush_task(false, true);
+        }
+        None
+    }
+
     pub fn prepare_flush_task(&mut self, force: bool, include_prune: bool) -> Option<FlushTask> {
         let (retention_days, max_records, flush_interval) = match &self.tracking_config {
             Some(c) if c.enabled => (c.effective_retention_days(), c.effective_max_records(), c.flush_interval_seconds),
@@ -245,6 +292,12 @@ impl CommandServerManager {
             self.stats_partially_forwarded,
             self.stats_dropped,
         );
+        let ssdp_stats = (
+            self.ssdp_stats_total,
+            self.ssdp_stats_forwarded,
+            self.ssdp_stats_partially_forwarded,
+            self.ssdp_stats_dropped,
+        );
         let prune_params = if include_prune {
             Some((retention_days, max_records))
         } else {
@@ -255,6 +308,7 @@ impl CommandServerManager {
             db,
             messages,
             stats,
+            ssdp_stats,
             prune_params,
         })
     }
@@ -273,6 +327,12 @@ impl CommandServerManager {
 
         match cmd {
             "stats" => {
+                let ssdp_enabled = self
+                    .config_data
+                    .as_ref()
+                    .and_then(|c| c.ssdp.as_ref())
+                    .map(|s| s.enabled)
+                    .unwrap_or(false);
                 json!({
                     "status": "ok",
                     "data": {
@@ -281,6 +341,13 @@ impl CommandServerManager {
                         "partially_forwarded": self.stats_partially_forwarded,
                         "dropped": self.stats_dropped,
                     },
+                    "ssdp": {
+                        "total": self.ssdp_stats_total,
+                        "forwarded": self.ssdp_stats_forwarded,
+                        "partially_forwarded": self.ssdp_stats_partially_forwarded,
+                        "dropped": self.ssdp_stats_dropped,
+                    },
+                    "ssdp_enabled": ssdp_enabled,
                     "interfaces": self.configured_interfaces,
                     "version": env!("MDNS_SIEVE_FULL_VERSION"),
                     "commit": env!("MDNS_SIEVE_COMMIT")
@@ -291,12 +358,16 @@ impl CommandServerManager {
                 self.stats_forwarded = 0;
                 self.stats_partially_forwarded = 0;
                 self.stats_dropped = 0;
+                self.ssdp_stats_total = 0;
+                self.ssdp_stats_forwarded = 0;
+                self.ssdp_stats_partially_forwarded = 0;
+                self.ssdp_stats_dropped = 0;
                 let clear_tracking = payload.get("clear_tracking").and_then(|v| v.as_bool()).unwrap_or(false);
                 if clear_tracking {
                     self.db_buffer_messages.clear();
                 }
                 if let Some(db) = &self.db_manager {
-                    db.save_global_stats(0, 0, 0, 0);
+                    db.save_global_stats(0, 0, 0, 0, 0, 0, 0, 0);
                     if clear_tracking {
                         db.clear_tracking_data();
                     }
@@ -366,7 +437,7 @@ struct SsdpHistoryQuery {
     src_ip: Option<String>,
     src_interface: Option<String>,
     dst_interface: Option<String>,
-    disposition: Option<u8>,
+    disposition: Option<String>,
     method: Option<String>,
     from_time: Option<f64>,
     to_time: Option<f64>,
@@ -450,6 +521,10 @@ async fn api_clear(
         mgr.stats_forwarded = 0;
         mgr.stats_partially_forwarded = 0;
         mgr.stats_dropped = 0;
+        mgr.ssdp_stats_total = 0;
+        mgr.ssdp_stats_forwarded = 0;
+        mgr.ssdp_stats_partially_forwarded = 0;
+        mgr.ssdp_stats_dropped = 0;
         if clear_tracking {
             mgr.db_buffer_messages.clear();
         }
@@ -458,7 +533,7 @@ async fn api_clear(
 
     if let Some(db) = db_opt {
         let _ = tokio::task::spawn_blocking(move || {
-            db.save_global_stats(0, 0, 0, 0);
+            db.save_global_stats(0, 0, 0, 0, 0, 0, 0, 0);
             if clear_tracking {
                 db.clear_tracking_data();
             }
@@ -475,8 +550,8 @@ pub struct HistoryQueryRequest {
     pub src_ip: Option<String>,
     pub src_interface: Option<String>,
     pub dst_interface: Option<String>,
-    pub disposition: Option<u8>,
-    pub packet_type: Option<u8>,
+    pub disposition: Option<String>,
+    pub packet_type: Option<String>,
     pub query_search: Option<String>,
     pub response_search: Option<String>,
     pub content_search: Option<String>,
@@ -690,6 +765,8 @@ mod tests {
         });
         updated_data.rules.push(FilterRuleConfig {
             action: "forward".to_string(),
+            disabled: false,
+            description: None,
             services: vec!["_airplay._tcp.local".to_string()],
             hosts: vec![],
             src: StringOrList::String("eth0".to_string()),
@@ -806,6 +883,19 @@ mod tests {
         let commit = resp["commit"].as_str().expect("commit string");
         assert!(version.contains("-r"), "expected -r<rev> in version, got {version}");
         assert!(!commit.is_empty() && commit != "rust-port", "unexpected commit: {commit}");
+
+        mgr.record_ssdp_stats(0);
+        mgr.record_ssdp_stats(1);
+        mgr.record_ssdp_stats(2);
+        let after_ssdp = mgr.process_command(&json!({"command": "stats"}));
+        assert_eq!(after_ssdp["ssdp"]["total"], 3);
+        assert_eq!(after_ssdp["ssdp"]["forwarded"], 1);
+        assert_eq!(after_ssdp["ssdp"]["partially_forwarded"], 1);
+        assert_eq!(after_ssdp["ssdp"]["dropped"], 1);
+
+        mgr.process_command(&json!({"command": "clear", "clear_tracking": false}));
+        let after_clear = mgr.process_command(&json!({"command": "stats"}));
+        assert_eq!(after_clear["ssdp"]["total"], 0);
     }
 
     #[test]

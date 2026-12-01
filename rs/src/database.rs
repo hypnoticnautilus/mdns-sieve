@@ -46,6 +46,82 @@ fn escape_like(s: &str) -> String {
     out
 }
 
+fn split_csv(opt: &Option<String>) -> Vec<String> {
+    match opt {
+        Some(raw) => raw
+            .split(',')
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn push_in_text_filter(
+    col: &str,
+    values: &[String],
+    conditions: &mut Vec<String>,
+    sql_params: &mut Vec<SqlValue>,
+) {
+    if values.is_empty() {
+        return;
+    }
+    if values.len() == 1 {
+        conditions.push(format!("{} = ?", col));
+    } else {
+        let placeholders: Vec<&str> = values.iter().map(|_| "?").collect();
+        conditions.push(format!("{} IN ({})", col, placeholders.join(", ")));
+    }
+    for v in values {
+        sql_params.push(SqlValue::Text(v.clone()));
+    }
+}
+
+fn push_in_int_filter(
+    col: &str,
+    opt: &Option<String>,
+    conditions: &mut Vec<String>,
+    sql_params: &mut Vec<SqlValue>,
+) {
+    let vals: Vec<i64> = split_csv(opt)
+        .into_iter()
+        .filter_map(|s| s.parse::<i64>().ok())
+        .collect();
+    if vals.is_empty() {
+        return;
+    }
+    if vals.len() == 1 {
+        conditions.push(format!("{} = ?", col));
+    } else {
+        let placeholders: Vec<&str> = vals.iter().map(|_| "?").collect();
+        conditions.push(format!("{} IN ({})", col, placeholders.join(", ")));
+    }
+    for v in vals {
+        sql_params.push(SqlValue::Integer(v));
+    }
+}
+
+fn push_dst_like_filter(
+    expr: &str,
+    values: &[String],
+    wrap_format: impl Fn(&str) -> String,
+    conditions: &mut Vec<String>,
+    sql_params: &mut Vec<SqlValue>,
+) {
+    if values.is_empty() {
+        return;
+    }
+    let clauses: Vec<String> = values
+        .iter()
+        .map(|_| format!("{} LIKE ? ESCAPE '\\'", expr))
+        .collect();
+    conditions.push(format!("({})", clauses.join(" OR ")));
+    for v in values {
+        sql_params.push(SqlValue::Text(wrap_format(&escape_like(v))));
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MessageItemRecord {
     pub id: Option<i64>,
@@ -97,7 +173,7 @@ pub struct SsdpHistoryFilterParams {
     pub src_ip: Option<String>,
     pub src_interface: Option<String>,
     pub dst_interface: Option<String>,
-    pub disposition: Option<u8>,
+    pub disposition: Option<String>,
     pub method: Option<String>,
     pub from_time: Option<f64>,
     pub to_time: Option<f64>,
@@ -110,8 +186,8 @@ pub struct HistoryFilterParams {
     pub src_ip: Option<String>,
     pub src_interface: Option<String>,
     pub dst_interface: Option<String>,
-    pub disposition: Option<u8>,
-    pub packet_type: Option<u8>,
+    pub disposition: Option<String>,
+    pub packet_type: Option<String>,
     pub query_search: Option<String>,
     pub response_search: Option<String>,
     pub content_search: Option<String>,
@@ -156,7 +232,11 @@ impl DatabaseManager {
                     total INTEGER NOT NULL,
                     forwarded INTEGER NOT NULL,
                     partially_forwarded INTEGER NOT NULL,
-                    dropped INTEGER NOT NULL
+                    dropped INTEGER NOT NULL,
+                    ssdp_total INTEGER NOT NULL DEFAULT 0,
+                    ssdp_forwarded INTEGER NOT NULL DEFAULT 0,
+                    ssdp_partially_forwarded INTEGER NOT NULL DEFAULT 0,
+                    ssdp_dropped INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -210,6 +290,18 @@ impl DatabaseManager {
                 CREATE INDEX IF NOT EXISTS idx_ssdp_messages_method ON ssdp_messages (method);
             ";
             let _ = conn.execute_batch(schema);
+            // Add SSDP counter columns to existing global_stats tables if missing
+            for col in [
+                "ssdp_total",
+                "ssdp_forwarded",
+                "ssdp_partially_forwarded",
+                "ssdp_dropped",
+            ] {
+                let _ = conn.execute(
+                    &format!("ALTER TABLE global_stats ADD COLUMN {} INTEGER NOT NULL DEFAULT 0", col),
+                    [],
+                );
+            }
         }
     }
 
@@ -322,28 +414,20 @@ impl DatabaseManager {
                 sql_params.push(SqlValue::Text(format!("%{}%", escape_like(ip_trimmed))));
             }
         }
-        if let Some(ref iface) = filters.src_interface {
-            let iface_trimmed = iface.trim();
-            if !iface_trimmed.is_empty() {
-                conditions.push("m.src_interface = ?".to_string());
-                sql_params.push(SqlValue::Text(iface_trimmed.to_string()));
-            }
-        }
-        if let Some(ref dst) = filters.dst_interface {
-            let dst_trimmed = dst.trim();
-            if !dst_trimmed.is_empty() {
-                conditions.push("(',' || m.forwarded_interfaces || ',') LIKE ? ESCAPE '\\'".to_string());
-                sql_params.push(SqlValue::Text(format!("%,{},%", escape_like(dst_trimmed))));
-            }
-        }
-        if let Some(disp) = filters.disposition {
-            conditions.push("m.disposition = ?".to_string());
-            sql_params.push(SqlValue::Integer(disp as i64));
-        }
-        if let Some(ptype) = filters.packet_type {
-            conditions.push("m.packet_type = ?".to_string());
-            sql_params.push(SqlValue::Integer(ptype as i64));
-        }
+        let src_ifaces = split_csv(&filters.src_interface);
+        push_in_text_filter("m.src_interface", &src_ifaces, &mut conditions, &mut sql_params);
+
+        let dst_ifaces = split_csv(&filters.dst_interface);
+        push_dst_like_filter(
+            "(',' || m.forwarded_interfaces || ',')",
+            &dst_ifaces,
+            |escaped| format!("%,{},%", escaped),
+            &mut conditions,
+            &mut sql_params,
+        );
+
+        push_in_int_filter("m.disposition", &filters.disposition, &mut conditions, &mut sql_params);
+        push_in_int_filter("m.packet_type", &filters.packet_type, &mut conditions, &mut sql_params);
         if let Some(from) = filters.from_time {
             conditions.push("m.timestamp >= ?".to_string());
             sql_params.push(SqlValue::Real(from));
@@ -478,42 +562,76 @@ impl DatabaseManager {
         (records, total)
     }
 
-    pub fn save_global_stats(&self, total: u64, forwarded: u64, partially_forwarded: u64, dropped: u64) {
+    pub fn save_global_stats(
+        &self,
+        total: u64,
+        forwarded: u64,
+        partially_forwarded: u64,
+        dropped: u64,
+        ssdp_total: u64,
+        ssdp_forwarded: u64,
+        ssdp_partially_forwarded: u64,
+        ssdp_dropped: u64,
+    ) {
         if let Ok(conn) = self.get_connection() {
             let _ = conn.execute(
-                "INSERT INTO global_stats (id, total, forwarded, partially_forwarded, dropped)
-                 VALUES (1, ?1, ?2, ?3, ?4)
+                "INSERT INTO global_stats (id, total, forwarded, partially_forwarded, dropped, ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                      total = excluded.total,
                      forwarded = excluded.forwarded,
                      partially_forwarded = excluded.partially_forwarded,
-                     dropped = excluded.dropped;",
-                params![total, forwarded, partially_forwarded, dropped],
+                     dropped = excluded.dropped,
+                     ssdp_total = excluded.ssdp_total,
+                     ssdp_forwarded = excluded.ssdp_forwarded,
+                     ssdp_partially_forwarded = excluded.ssdp_partially_forwarded,
+                     ssdp_dropped = excluded.ssdp_dropped;",
+                params![
+                    total,
+                    forwarded,
+                    partially_forwarded,
+                    dropped,
+                    ssdp_total,
+                    ssdp_forwarded,
+                    ssdp_partially_forwarded,
+                    ssdp_dropped
+                ],
             );
         }
     }
 
-    pub fn load_global_stats(&self) -> (u64, u64, u64, u64) {
+    pub fn load_global_stats(&self) -> ((u64, u64, u64, u64), (u64, u64, u64, u64)) {
         if let Ok(conn) = self.get_connection() {
-            let mut stmt = match conn.prepare("SELECT total, forwarded, partially_forwarded, dropped FROM global_stats WHERE id = 1") {
+            let mut stmt = match conn.prepare(
+                "SELECT total, forwarded, partially_forwarded, dropped, ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
+                 FROM global_stats WHERE id = 1",
+            ) {
                 Ok(s) => s,
-                Err(_) => return (0, 0, 0, 0),
+                Err(_) => return ((0, 0, 0, 0), (0, 0, 0, 0)),
             };
-            
+
             let mut rows = match stmt.query([]) {
                 Ok(r) => r,
-                Err(_) => return (0, 0, 0, 0),
+                Err(_) => return ((0, 0, 0, 0), (0, 0, 0, 0)),
             };
-            
+
             if let Ok(Some(row)) = rows.next() {
-                let total: u64 = row.get(0).unwrap_or(0);
-                let forwarded: u64 = row.get(1).unwrap_or(0);
-                let partially_forwarded: u64 = row.get(2).unwrap_or(0);
-                let dropped: u64 = row.get(3).unwrap_or(0);
-                return (total, forwarded, partially_forwarded, dropped);
+                let mdns = (
+                    row.get(0).unwrap_or(0),
+                    row.get(1).unwrap_or(0),
+                    row.get(2).unwrap_or(0),
+                    row.get(3).unwrap_or(0),
+                );
+                let ssdp = (
+                    row.get(4).unwrap_or(0),
+                    row.get(5).unwrap_or(0),
+                    row.get(6).unwrap_or(0),
+                    row.get(7).unwrap_or(0),
+                );
+                return (mdns, ssdp);
             }
         }
-        (0, 0, 0, 0)
+        ((0, 0, 0, 0), (0, 0, 0, 0))
     }
 
     pub fn clear_tracking_data(&self) {
@@ -574,31 +692,22 @@ impl DatabaseManager {
                     sql_params.push(SqlValue::Text(format!("%{}%", escape_like(ip_trimmed))));
                 }
             }
-            if let Some(ref iface) = filters.src_interface {
-                let iface_trimmed = iface.trim();
-                if !iface_trimmed.is_empty() {
-                    conditions.push("src_interface = ?".to_string());
-                    sql_params.push(SqlValue::Text(iface_trimmed.to_string()));
-                }
-            }
-            if let Some(ref dst) = filters.dst_interface {
-                let dst_trimmed = dst.trim();
-                if !dst_trimmed.is_empty() {
-                    conditions.push("forwarded_interfaces LIKE ? ESCAPE '\\'".to_string());
-                    sql_params.push(SqlValue::Text(format!("%\"{}\"%", escape_like(dst_trimmed))));
-                }
-            }
-            if let Some(disp) = filters.disposition {
-                conditions.push("disposition = ?".to_string());
-                sql_params.push(SqlValue::Integer(disp as i64));
-            }
-            if let Some(ref method) = filters.method {
-                let m = method.trim();
-                if !m.is_empty() {
-                    conditions.push("method = ?".to_string());
-                    sql_params.push(SqlValue::Text(m.to_string()));
-                }
-            }
+            let src_ifaces = split_csv(&filters.src_interface);
+            push_in_text_filter("src_interface", &src_ifaces, &mut conditions, &mut sql_params);
+
+            let dst_ifaces = split_csv(&filters.dst_interface);
+            push_dst_like_filter(
+                "forwarded_interfaces",
+                &dst_ifaces,
+                |escaped| format!("%\"{}\"%", escaped),
+                &mut conditions,
+                &mut sql_params,
+            );
+
+            push_in_int_filter("disposition", &filters.disposition, &mut conditions, &mut sql_params);
+
+            let methods = split_csv(&filters.method);
+            push_in_text_filter("method", &methods, &mut conditions, &mut sql_params);
             if let Some(from) = filters.from_time {
                 conditions.push("timestamp >= ?".to_string());
                 sql_params.push(SqlValue::Real(from));
@@ -757,13 +866,19 @@ mod tests {
         assert_eq!(res[1].src_ip, "192.168.1.100");
         assert_eq!(res[1].items.len(), 2);
 
-        // Filter by disposition
+        // Filter by disposition (single & multi-select)
         let (res_part, total_part) = db.query_messages(&HistoryFilterParams {
-            disposition: Some(Disposition::PartiallyForwarded as u8),
+            disposition: Some((Disposition::PartiallyForwarded as u8).to_string()),
             ..Default::default()
         });
         assert_eq!(total_part, 1);
         assert_eq!(res_part[0].src_ip, "192.168.1.100");
+
+        let (_, total_multi_disp) = db.query_messages(&HistoryFilterParams {
+            disposition: Some("1,2".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(total_multi_disp, 2);
 
         // Filter by query_search
         let (res_q, total_q) = db.query_messages(&HistoryFilterParams {
@@ -944,11 +1059,17 @@ mod tests {
         assert_eq!(dst_items[0].src_interface, "eth0");
 
         let (disp_items, disp_total) = db.get_ssdp_history(&SsdpHistoryFilterParams {
-            disposition: Some(2),
+            disposition: Some("2".to_string()),
             ..Default::default()
         });
         assert_eq!(disp_total, 1);
         assert_eq!(disp_items[0].src_ip, "10.0.0.25");
+
+        let (_, multi_method_total) = db.get_ssdp_history(&SsdpHistoryFilterParams {
+            method: Some("M-SEARCH,NOTIFY".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(multi_method_total, 2);
 
         // Verify prune_old_records trims ssdp_messages by max_records
         db.prune_old_records(7, 1);
