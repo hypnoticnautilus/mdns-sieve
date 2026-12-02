@@ -506,7 +506,7 @@ function initHistoryMultiSelects() {
     { value: '2', label: 'Partially Forwarded' },
     { value: '0', label: 'Dropped' },
   ], () => loadHistoryData(1));
-  initMultiSelect('historyInterfaceMulti', 'All Ingress Interfaces', [], () => loadHistoryData(1));
+  initMultiSelect('historyInterfaceMulti', 'All Source Interfaces', [], () => loadHistoryData(1));
   initMultiSelect('historyDstInterfaceMulti', 'All Destination Interfaces', [], () => loadHistoryData(1));
   initMultiSelect('historyTypeMulti', 'All Packet Types', [
     { value: '0', label: 'Queries' },
@@ -518,7 +518,7 @@ function initHistoryMultiSelects() {
     { value: '1', label: 'Partially Forwarded' },
     { value: '2', label: 'Dropped' },
   ], () => loadSsdpHistory(1));
-  initMultiSelect('ssdpInterfaceMulti', 'All Ingress Interfaces', [], () => loadSsdpHistory(1));
+  initMultiSelect('ssdpInterfaceMulti', 'All Source Interfaces', [], () => loadSsdpHistory(1));
   initMultiSelect('ssdpDstInterfaceMulti', 'All Destination Interfaces', [], () => loadSsdpHistory(1));
   initMultiSelect('ssdpMethodMulti', 'All Methods', [
     { value: 'M-SEARCH', label: 'M-SEARCH' },
@@ -534,12 +534,12 @@ function updateInterfaceDropdowns(interfacesList) {
   });
 
   const sorted = Array.from(knownInterfaces).sort();
-  const makeOptions = (prefix) => sorted.map(iface => ({ value: iface, label: `${prefix}: ${iface}` }));
+  const options = sorted.map(iface => ({ value: iface, label: iface }));
 
-  setMultiSelectOptions('historyInterfaceMulti', makeOptions('Ingress'));
-  setMultiSelectOptions('historyDstInterfaceMulti', makeOptions('Egress'));
-  setMultiSelectOptions('ssdpInterfaceMulti', makeOptions('Ingress'));
-  setMultiSelectOptions('ssdpDstInterfaceMulti', makeOptions('Egress'));
+  setMultiSelectOptions('historyInterfaceMulti', options);
+  setMultiSelectOptions('historyDstInterfaceMulti', options);
+  setMultiSelectOptions('ssdpInterfaceMulti', options);
+  setMultiSelectOptions('ssdpDstInterfaceMulti', options);
 }
 
 async function refreshData() {
@@ -2023,7 +2023,7 @@ function renderSsdpConfigSection() {
               <div class="rule-field-group">
                 <label class="rule-field-label">
                   <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
-                  <span>From Interfaces</span>
+                  <span>Source Interfaces</span>
                 </label>
                 <div class="rule-iface-selector">${fromPillsHtml}</div>
               </div>
@@ -2031,7 +2031,7 @@ function renderSsdpConfigSection() {
               <div class="rule-field-group">
                 <label class="rule-field-label">
                   <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
-                  <span>To Interfaces</span>
+                  <span>Destination Interfaces</span>
                 </label>
                 <div class="rule-iface-selector">${toPillsHtml}</div>
               </div>
@@ -2509,7 +2509,7 @@ function renderRulesList() {
           <div class="rule-field-group">
             <label class="rule-field-label">
               <i data-lucide="log-in" style="width: 13px; height: 13px;"></i>
-              <span>Ingress Source Interface (src)</span>
+              <span>Source Interface (src)</span>
             </label>
             <div class="rule-iface-selector">${srcPillsHtml}</div>
           </div>
@@ -2517,7 +2517,7 @@ function renderRulesList() {
           <div class="rule-field-group">
             <label class="rule-field-label">
               <i data-lucide="log-out" style="width: 13px; height: 13px;"></i>
-              <span>Egress Destination Interface (dst)</span>
+              <span>Destination Interface (dst)</span>
             </label>
             <div class="rule-iface-selector">${dstPillsHtml}</div>
           </div>
