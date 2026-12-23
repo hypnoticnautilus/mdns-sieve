@@ -112,7 +112,7 @@ chown -R builder:abuild "$WORK_DIR"
 
 # Build packages as builder user for target architecture
 cd "$WORK_DIR"
-su builder -c "CARCH=$ARCH abuild -r -f"
+su builder -c "CARCH=$ARCH abuild -P /home/builder/packages -r -f"
 
 # Copy generated APKs, index, and public keys to output directory
 mkdir -p "$OUTPUT_DIR"
@@ -121,7 +121,7 @@ find /home/builder/packages -type f -name "APKINDEX.tar.gz" -exec cp {} "$OUTPUT
 
 # Prevent accumulation of old keys by deleting previous ones
 rm -f "$OUTPUT_DIR"/*.rsa.pub
-cp /home/builder/.abuild/*.rsa.pub "$OUTPUT_DIR/" 2>/dev/null || true
+cp /home/builder/.abuild/*.rsa.pub /home/builder/.config/abuild/*.rsa.pub "$OUTPUT_DIR/" 2>/dev/null || true
 
 # Clean up temporary build workspace
 rm -rf "$WORK_DIR"
