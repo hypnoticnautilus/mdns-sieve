@@ -14,7 +14,7 @@ use crate::reflector::Reflector;
 use tokio::signal;
 
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version = env!("MDNS_SIEVE_FULL_VERSION"), about, long_about = None)]
 struct Args {
     #[arg(short, long, default_value = "/etc/mdns-sieve.yaml")]
     config: String,

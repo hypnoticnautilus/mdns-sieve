@@ -47,7 +47,7 @@ curl -fsSL https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nigh
 wget -qO- https://github.com/hypnoticnautilus/mdns-sieve/releases/download/nightly/install.sh | sh
 ```
 
-*(For a tagged release, replace `nightly` with the release tag, e.g. `v0.1.0`.)*
+*(For a tagged release, replace `nightly` with the release tag, e.g. `v1.0.0`.)*
 
 #### Option B: Manual Package / Archive Install
 Download the package for your distribution from the [Nightly Builds](https://github.com/hypnoticnautilus/mdns-sieve/releases/tag/nightly) or [Releases](https://github.com/hypnoticnautilus/mdns-sieve/releases) page:
