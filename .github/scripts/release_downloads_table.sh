@@ -15,8 +15,8 @@ link_for() {
 {
     echo "### Downloads"
     echo ""
-    echo "| Architecture | Binary Archive | Debian / Ubuntu (.deb) | Fedora / RHEL (.rpm) | Alpine Linux (.apk) |"
-    echo "| :--- | :--- | :--- | :--- | :--- |"
+    echo "| Architecture | Binary Archive | Debian / Ubuntu (.deb) | Fedora / RHEL (.rpm) | Alpine Linux (.apk) | OpenWrt (.apk) |"
+    echo "| :--- | :--- | :--- | :--- | :--- | :--- |"
 
     for arch in x86_64 aarch64; do
         deb_arch="amd64"
@@ -41,7 +41,11 @@ link_for() {
 
         apk_links=()
         for f in "${FILES_DIR}"/*."${arch}".apk; do
-            [ -f "$f" ] && apk_links+=("$(link_for "$(basename "$f")")")
+            [ -f "$f" ] || continue
+            case "$(basename "$f")" in
+                *.openwrt.*) continue ;;
+            esac
+            apk_links+=("$(link_for "$(basename "$f")")")
         done
         apk_cell="-"
         if [ "${#apk_links[@]}" -gt 0 ]; then
@@ -49,7 +53,17 @@ link_for() {
             apk_cell="${apk_cell%<br>}"
         fi
 
-        echo "| **${arch}** | ${bin_cell} | ${deb_cell} | ${rpm_cell} | ${apk_cell} |"
+        openwrt_links=()
+        for f in "${FILES_DIR}"/*.openwrt."${arch}".apk; do
+            [ -f "$f" ] && openwrt_links+=("$(link_for "$(basename "$f")")")
+        done
+        openwrt_cell="-"
+        if [ "${#openwrt_links[@]}" -gt 0 ]; then
+            openwrt_cell="$(printf '%s<br>' "${openwrt_links[@]}")"
+            openwrt_cell="${openwrt_cell%<br>}"
+        fi
+
+        echo "| **${arch}** | ${bin_cell} | ${deb_cell} | ${rpm_cell} | ${apk_cell} | ${openwrt_cell} |"
     done
 
     for key_file in "${FILES_DIR}"/*.rsa.pub; do
