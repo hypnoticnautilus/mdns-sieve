@@ -74,7 +74,9 @@ jobs:
             printf '%s\n' "$PACKAGING_RSA_KEY" > .local/keys/packaging.rsa
             chmod 600 .local/keys/packaging.rsa
           else
-            echo "No PACKAGING_RSA_KEY secret found; using ephemeral key generation."
+            echo "No PACKAGING_RSA_KEY secret found; generating shared ephemeral RSA signing key."
+            openssl genrsa -out .local/keys/packaging.rsa 2048
+            chmod 600 .local/keys/packaging.rsa
           fi
 
       - name: Package Alpine APKs
@@ -84,6 +86,14 @@ jobs:
             KEY_ARG="-k .local/keys/packaging.rsa"
           fi
           ./pkg/apk/docker_build.sh $KEY_ARG -a ${{ matrix.alpine_arch }} -o dist/${{ matrix.arch }} rs/target/${{ matrix.rust_target }}/release/mdns-sieve
+
+      - name: Package OpenWrt APK
+        run: |
+          KEY_ARG=""
+          if [ -f .local/keys/packaging.rsa ]; then
+            KEY_ARG="-k .local/keys/packaging.rsa"
+          fi
+          ./pkg/openwrt/docker_build.sh $KEY_ARG -a ${{ matrix.arch }} -o dist/${{ matrix.arch }} rs/target/${{ matrix.rust_target }}/release/mdns-sieve
 
       - name: Package DEB and RPM
         run: |
@@ -104,9 +114,13 @@ jobs:
           # Remove standalone APKINDEX.tar.gz (only APKs and signing key are published)
           rm -f "dist/${ARCH}/APKINDEX.tar.gz"
 
-          # Tag individual APK filenames with architecture to prevent naming collisions
+          # Tag individual Alpine APK filenames with architecture to prevent naming collisions
           for f in dist/${ARCH}/*.apk; do
-            [ -f "$f" ] && mv "$f" "dist/${ARCH}/$(basename "$f" .apk).${ARCH}.apk"
+            [ -f "$f" ] || continue
+            case "$(basename "$f")" in
+              *.openwrt.*.apk|*."${ARCH}".apk) continue ;;
+            esac
+            mv "$f" "dist/${ARCH}/$(basename "$f" .apk).${ARCH}.apk"
           done
 
       - name: Fix file permissions

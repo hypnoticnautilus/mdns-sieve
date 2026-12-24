@@ -1,0 +1,25 @@
+#!/bin/sh
+[ -z "${IPKG_INSTROOT:-}" ] || exit 0
+
+if [ -s /lib/functions.sh ]; then
+	. /lib/functions.sh
+fi
+
+if type group_exists >/dev/null 2>&1 && type user_exists >/dev/null 2>&1; then
+	group_exists mdns-sieve || group_add_next mdns-sieve >/dev/null 2>&1 || true
+	gid="$(awk -F: '$1=="mdns-sieve"{print $3; exit}' /etc/group)"
+	if [ -n "$gid" ] && ! user_exists mdns-sieve; then
+		user_add mdns-sieve "$gid" "$gid" "mDNS Sieve Daemon" "/var/lib/mdns-sieve" "/bin/false" >/dev/null 2>&1 || true
+	fi
+fi
+
+mkdir -p /etc/mdns-sieve /var/lib/mdns-sieve
+if grep -q '^mdns-sieve:' /etc/passwd 2>/dev/null; then
+	chown -R mdns-sieve:mdns-sieve /etc/mdns-sieve /var/lib/mdns-sieve 2>/dev/null || true
+fi
+
+if [ -x /etc/init.d/mdns-sieve ]; then
+	/etc/init.d/mdns-sieve restart >/dev/null 2>&1 || true
+fi
+
+exit 0
