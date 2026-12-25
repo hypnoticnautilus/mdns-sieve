@@ -3,10 +3,12 @@ let currentTheme = localStorage.getItem('theme') || 'system';
 let autoRefreshInterval = parseInt(localStorage.getItem('refreshInterval') || '10', 10);
 if (isNaN(autoRefreshInterval) || autoRefreshInterval < 1) autoRefreshInterval = 10;
 let autoRefreshEnabled = localStorage.getItem('autoRefreshEnabled') !== 'false';
-const chartWindowSize = 30;
+let selectedDashboardRange = localStorage.getItem('dashboardTimeRange') || 'all';
+let lastRetentionDays = null;
+let lastStatsHistoryData = null;
+let lastAllTimeMdns = null;
+let lastAllTimeSsdp = null;
 let refreshTimer = null;
-let lastMdnsStats = null;
-let lastSsdpStats = null;
 let knownInterfaces = new Set();
 
 // Sieve daemon details (updated dynamically from API responses)
@@ -185,6 +187,9 @@ function applyTheme(theme) {
     icon.setAttribute('data-lucide', 'sun');
   }
   lucide.createIcons({ attrs: { id: 'themeIcon' } });
+
+  updateChartThemeColors(mdnsChart);
+  updateChartThemeColors(ssdpChart);
 }
 
 /* ==========================================================================
@@ -542,13 +547,25 @@ function updateInterfaceDropdowns(interfacesList) {
   setMultiSelectOptions('ssdpDstInterfaceMulti', options);
 }
 
+function buildStatsHistoryUrl() {
+  const params = new URLSearchParams();
+  params.set('tz_offset_minutes', String(new Date().getTimezoneOffset()));
+  if (selectedDashboardRange && selectedDashboardRange !== 'all') {
+    params.set('hours', String(selectedDashboardRange));
+  }
+  return `/api/stats/history?${params.toString()}`;
+}
+
 async function refreshData() {
   const refreshBtn = document.getElementById('refreshBtn');
   if (refreshBtn) refreshBtn.disabled = true;
 
   try {
-    const statsRes = await fetchApi('/api/stats');
-    updateStats(statsRes.data, statsRes.ssdp, Boolean(statsRes.ssdp_enabled));
+    const requests = [fetchApi('/api/stats')];
+    if (currentMainView === 'live') {
+      requests.push(fetchApi(buildStatsHistoryUrl()));
+    }
+    const [statsRes, historyRes] = await Promise.all(requests);
     hideOfflineOverlay();
 
     if (statsRes.interfaces) {
@@ -556,6 +573,25 @@ async function refreshData() {
     }
     if (statsRes.commit) daemonCommit = statsRes.commit;
     if (statsRes.version) daemonVersion = statsRes.version;
+
+    const ssdpBadge = document.getElementById('ssdpDashboardStatusBadge');
+    if (ssdpBadge) {
+      ssdpBadge.classList.toggle('hidden', Boolean(statsRes.ssdp_enabled));
+    }
+
+    lastAllTimeMdns = normalizeStatsCounts(statsRes.data);
+    lastAllTimeSsdp = normalizeStatsCounts(statsRes.ssdp);
+    updateAllTimeStatsUI(lastAllTimeMdns, lastAllTimeSsdp);
+
+    const retentionDays = Math.max(1, parseInt(statsRes.retention_days || '7', 10) || 7);
+    const trackingEnabled = statsRes.tracking_enabled !== false;
+    renderDashboardRangeControls(retentionDays);
+    updateInMemoryBadge(trackingEnabled);
+
+    if (historyRes && historyRes.data) {
+      lastStatsHistoryData = historyRes.data;
+      updateDashboardHistoryUI(historyRes.data);
+    }
 
     if (currentMainView === 'history') {
       await loadHistoryData(currentHistoryPage, true);
@@ -586,28 +622,124 @@ function hideOfflineOverlay() {
 }
 
 /* ==========================================================================
-   Dashboard Data Updates & Stacked Chart Renderers
+   Dashboard Data Updates & Stacked Bar Chart Renderers
    ========================================================================== */
-function updateStats(mdnsData, ssdpData, ssdpEnabled) {
-  const mdns = {
-    total: (mdnsData && mdnsData.total) || 0,
-    forwarded: (mdnsData && mdnsData.forwarded) || 0,
-    partially_forwarded: (mdnsData && mdnsData.partially_forwarded) || 0,
-    dropped: (mdnsData && mdnsData.dropped) || 0,
-  };
-  const ssdp = {
-    total: (ssdpData && ssdpData.total) || 0,
-    forwarded: (ssdpData && ssdpData.forwarded) || 0,
-    partially_forwarded: (ssdpData && ssdpData.partially_forwarded) || 0,
-    dropped: (ssdpData && ssdpData.dropped) || 0,
-  };
+const DASHBOARD_RANGE_PRESETS = [
+  { key: '24', hours: 24, label: '24h' },
+  { key: '72', hours: 72, label: '3d' },
+  { key: '168', hours: 168, label: '7d' },
+  { key: '336', hours: 336, label: '14d' },
+  { key: '720', hours: 720, label: '30d' },
+  { key: '2160', hours: 2160, label: '90d' },
+];
 
-  const ssdpBadge = document.getElementById('ssdpDashboardStatusBadge');
-  if (ssdpBadge) {
-    ssdpBadge.classList.toggle('hidden', Boolean(ssdpEnabled));
+function normalizeStatsCounts(data) {
+  return {
+    total: (data && data.total) || 0,
+    forwarded: (data && data.forwarded) || 0,
+    partially_forwarded: (data && data.partially_forwarded) || 0,
+    dropped: (data && data.dropped) || 0,
+  };
+}
+
+function updateInMemoryBadge(trackingEnabled) {
+  const badge = document.getElementById('dashboardInMemoryBadge');
+  if (badge) {
+    badge.classList.toggle('hidden', Boolean(trackingEnabled));
+  }
+}
+
+function renderDashboardRangeControls(retentionDays) {
+  const container = document.getElementById('dashboardRangeButtons');
+  if (!container) return;
+
+  const maxHours = Math.max(24, retentionDays * 24);
+  if (selectedDashboardRange !== 'all') {
+    const parsed = parseInt(selectedDashboardRange, 10);
+    if (isNaN(parsed) || parsed < 1 || parsed >= maxHours) {
+      selectedDashboardRange = 'all';
+      localStorage.setItem('dashboardTimeRange', 'all');
+    }
   }
 
-  updateSectionDashboard(mdns, lastMdnsStats, {
+  if (lastRetentionDays === retentionDays && container.children.length > 0) {
+    container.querySelectorAll('.range-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.range === selectedDashboardRange);
+    });
+    return;
+  }
+
+  lastRetentionDays = retentionDays;
+  const options = DASHBOARD_RANGE_PRESETS.filter(p => p.hours < maxHours);
+  options.push({
+    key: 'all',
+    hours: maxHours,
+    label: retentionDays === 1 ? 'All (24h)' : `All (${retentionDays}d)`,
+  });
+
+  container.innerHTML = options
+    .map(opt => {
+      const active = opt.key === selectedDashboardRange ? ' active' : '';
+      return `<button type="button" class="range-btn${active}" data-range="${opt.key}" onclick="selectDashboardRange('${opt.key}')">${escapeHtml(opt.label)}</button>`;
+    })
+    .join('');
+}
+
+async function selectDashboardRange(rangeKey) {
+  if (rangeKey === selectedDashboardRange) return;
+  selectedDashboardRange = rangeKey;
+  localStorage.setItem('dashboardTimeRange', rangeKey);
+  const container = document.getElementById('dashboardRangeButtons');
+  if (container) {
+    container.querySelectorAll('.range-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.range === selectedDashboardRange);
+    });
+  }
+  await loadDashboardHistory();
+}
+
+async function loadDashboardHistory() {
+  try {
+    const historyRes = await fetchApi(buildStatsHistoryUrl());
+    if (historyRes && historyRes.data) {
+      lastStatsHistoryData = historyRes.data;
+      updateDashboardHistoryUI(historyRes.data);
+    }
+  } catch (err) {
+    showOfflineOverlay(err.message);
+  }
+}
+
+function updateAllTimeStatsUI(mdnsAll, ssdpAll) {
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = `All-time: ${val.toLocaleString()}`;
+  };
+  setText('valMdnsTotalAllTime', mdnsAll.total);
+  setText('valMdnsForwardedAllTime', mdnsAll.forwarded);
+  setText('valMdnsPartiallyForwardedAllTime', mdnsAll.partially_forwarded);
+  setText('valMdnsDroppedAllTime', mdnsAll.dropped);
+  setText('valSsdpTotalAllTime', ssdpAll.total);
+  setText('valSsdpForwardedAllTime', ssdpAll.forwarded);
+  setText('valSsdpPartiallyForwardedAllTime', ssdpAll.partially_forwarded);
+  setText('valSsdpDroppedAllTime', ssdpAll.dropped);
+}
+
+function updateDashboardHistoryUI(historyData) {
+  const bucketSeconds = historyData.bucket_seconds || 3600;
+  const buckets = Array.isArray(historyData.buckets) ? historyData.buckets : [];
+  const totals = historyData.totals || {};
+  const mdnsTotals = normalizeStatsCounts(totals.mdns);
+  const ssdpTotals = normalizeStatsCounts(totals.ssdp);
+
+  if (typeof historyData.tracking_enabled === 'boolean') {
+    updateInMemoryBadge(historyData.tracking_enabled);
+  }
+  if (historyData.retention_days) {
+    renderDashboardRangeControls(Math.max(1, parseInt(historyData.retention_days, 10) || 7));
+  }
+
+  updateSectionSummary(mdnsTotals, {
     total: 'valMdnsTotal',
     forwarded: 'valMdnsForwarded',
     partial: 'valMdnsPartiallyForwarded',
@@ -616,10 +748,9 @@ function updateStats(mdnsData, ssdpData, ssdpEnabled) {
     segFwd: 'mdnsSegForwarded',
     segPart: 'mdnsSegPartial',
     segDrop: 'mdnsSegDropped',
-  }, mdnsChart);
-  lastMdnsStats = mdns;
+  }, 'mDNS');
 
-  updateSectionDashboard(ssdp, lastSsdpStats, {
+  updateSectionSummary(ssdpTotals, {
     total: 'valSsdpTotal',
     forwarded: 'valSsdpForwarded',
     partial: 'valSsdpPartiallyForwarded',
@@ -628,11 +759,13 @@ function updateStats(mdnsData, ssdpData, ssdpEnabled) {
     segFwd: 'ssdpSegForwarded',
     segPart: 'ssdpSegPartial',
     segDrop: 'ssdpSegDropped',
-  }, ssdpChart);
-  lastSsdpStats = ssdp;
+  }, 'SSDP');
+
+  renderStackedBarChart(mdnsChart, buckets, bucketSeconds, 'mdns');
+  renderStackedBarChart(ssdpChart, buckets, bucketSeconds, 'ssdp');
 }
 
-function updateSectionDashboard(curr, prev, ids, chart) {
+function updateSectionSummary(curr, ids, protocolLabel) {
   document.getElementById(ids.total).textContent = curr.total.toLocaleString();
   document.getElementById(ids.forwarded).textContent = curr.forwarded.toLocaleString();
   document.getElementById(ids.partial).textContent = curr.partially_forwarded.toLocaleString();
@@ -657,12 +790,70 @@ function updateSectionDashboard(curr, prev, ids, chart) {
     if (segFwd) segFwd.style.width = '0%';
     if (segPart) segPart.style.width = '0%';
     if (segDrop) segDrop.style.width = '0%';
-    if (barEl) barEl.title = 'No traffic recorded yet';
+    if (barEl) barEl.title = `No ${protocolLabel} traffic recorded in selected range`;
   }
+}
 
-  if (chart) {
-    updateStackedChartData(chart, curr, prev);
+function createHatchPattern(ctx, bgColor, stripeColor) {
+  const pCanvas = document.createElement('canvas');
+  pCanvas.width = 8;
+  pCanvas.height = 8;
+  const pCtx = pCanvas.getContext('2d');
+  if (!pCtx) return bgColor;
+  pCtx.fillStyle = bgColor;
+  pCtx.fillRect(0, 0, 8, 8);
+  pCtx.strokeStyle = stripeColor;
+  pCtx.lineWidth = 2;
+  pCtx.beginPath();
+  pCtx.moveTo(-2, 6);
+  pCtx.lineTo(6, -2);
+  pCtx.moveTo(0, 8);
+  pCtx.lineTo(8, 0);
+  pCtx.moveTo(2, 10);
+  pCtx.lineTo(10, 2);
+  pCtx.stroke();
+  return ctx.createPattern(pCanvas, 'repeat') || bgColor;
+}
+
+function formatHourMinute(date) {
+  return `${String(date.getHours()).padStart(2, '0')}:00`;
+}
+
+function formatShortDate(date) {
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function formatBucketLabel(bucket, bucketSeconds, totalSpanHours) {
+  if (bucket.is_live) {
+    return bucketSeconds >= 86400 ? 'Today' : 'Now';
   }
+  const d = new Date(bucket.timestamp * 1000);
+  if (bucketSeconds >= 86400) {
+    return formatShortDate(d);
+  }
+  if (bucketSeconds >= 21600 || totalSpanHours > 24) {
+    return `${formatShortDate(d)} ${formatHourMinute(d)}`;
+  }
+  return formatHourMinute(d);
+}
+
+function formatBucketTooltipTitle(bucket, bucketSeconds) {
+  const start = new Date(bucket.timestamp * 1000);
+  const end = new Date(bucket.end_timestamp * 1000);
+  const startDate = formatShortDate(start);
+  if (bucketSeconds >= 86400) {
+    return bucket.is_live ? `${startDate} (Today, live)` : startDate;
+  }
+  const startTime = formatHourMinute(start);
+  if (bucket.is_live) {
+    return `${startDate}, ${startTime} – Now (in progress, live)`;
+  }
+  const endDate = formatShortDate(end);
+  const endTime = formatHourMinute(end);
+  if (endDate !== startDate) {
+    return `${startDate} ${startTime} – ${endDate} ${endTime}`;
+  }
+  return `${startDate}, ${startTime} – ${endTime}`;
 }
 
 function createStackedChart(canvasId) {
@@ -672,56 +863,79 @@ function createStackedChart(canvasId) {
   const getGridColor = () => getComputedStyle(document.documentElement).getPropertyValue('--border-color').trim();
   const getTextColor = () => getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim();
 
-  return new Chart(ctx, {
-    type: 'line',
+  const palette = [
+    { solid: 'rgba(16, 185, 129, 0.85)', border: '#10b981', hatchBg: 'rgba(16, 185, 129, 0.25)', hatchStripe: 'rgba(16, 185, 129, 0.7)' },
+    { solid: 'rgba(245, 158, 11, 0.85)', border: '#f59e0b', hatchBg: 'rgba(245, 158, 11, 0.25)', hatchStripe: 'rgba(245, 158, 11, 0.7)' },
+    { solid: 'rgba(239, 68, 68, 0.85)', border: '#ef4444', hatchBg: 'rgba(239, 68, 68, 0.25)', hatchStripe: 'rgba(239, 68, 68, 0.7)' },
+  ];
+
+  const makeDataset = (label, idx) => {
+    const colors = palette[idx];
+    const hatchPattern = createHatchPattern(ctx, colors.hatchBg, colors.hatchStripe);
+    return {
+      label,
+      data: [],
+      stack: 'dispositions',
+      borderSkipped: 'bottom',
+      backgroundColor: (context) => {
+        const buckets = context.chart.$buckets || [];
+        const b = buckets[context.dataIndex];
+        return b && b.is_live ? hatchPattern : colors.solid;
+      },
+      borderColor: (context) => {
+        const buckets = context.chart.$buckets || [];
+        const b = buckets[context.dataIndex];
+        return b && b.is_live ? colors.border : 'transparent';
+      },
+      borderWidth: (context) => {
+        const buckets = context.chart.$buckets || [];
+        const b = buckets[context.dataIndex];
+        return b && b.is_live ? 2 : 0;
+      },
+      borderRadius: (context) => {
+        const chart = context.chart;
+        const i = context.dataIndex;
+        const val = context.dataset.data[i] || 0;
+        if (val <= 0) return 0;
+        for (let d = context.datasetIndex + 1; d < chart.data.datasets.length; d++) {
+          if ((chart.data.datasets[d].data[i] || 0) > 0) {
+            return 0;
+          }
+        }
+        return { topLeft: 3, topRight: 3 };
+      },
+      maxBarThickness: 36,
+    };
+  };
+
+  const chart = new Chart(ctx, {
+    type: 'bar',
     data: {
       labels: [],
       datasets: [
-        {
-          label: 'Forwarded',
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16, 185, 129, 0.28)',
-          borderWidth: 2,
-          pointRadius: 1,
-          pointHoverRadius: 4,
-          data: [],
-          fill: true,
-          stack: 'dispositions',
-          tension: 0,
-        },
-        {
-          label: 'Partially Forwarded',
-          borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245, 158, 11, 0.28)',
-          borderWidth: 2,
-          pointRadius: 1,
-          pointHoverRadius: 4,
-          data: [],
-          fill: true,
-          stack: 'dispositions',
-          tension: 0,
-        },
-        {
-          label: 'Dropped',
-          borderColor: '#ef4444',
-          backgroundColor: 'rgba(239, 68, 68, 0.28)',
-          borderWidth: 2,
-          pointRadius: 1,
-          pointHoverRadius: 4,
-          data: [],
-          fill: true,
-          stack: 'dispositions',
-          tension: 0,
-        },
+        makeDataset('Forwarded', 0),
+        makeDataset('Partially Forwarded', 1),
+        makeDataset('Dropped', 2),
       ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      interaction: {
+        mode: 'index',
+        intersect: false,
+      },
       scales: {
         x: {
-          grid: { color: getGridColor(), drawBorder: false },
-          ticks: { color: getTextColor(), font: { size: 10, family: 'Inter' } },
+          stacked: true,
+          grid: { display: false },
+          ticks: {
+            color: getTextColor(),
+            font: { size: 10, family: 'Inter' },
+            maxRotation: 0,
+            autoSkip: true,
+            maxTicksLimit: 12,
+          },
         },
         y: {
           stacked: true,
@@ -746,10 +960,27 @@ function createStackedChart(canvasId) {
           intersect: false,
           bodyFont: { family: 'Inter' },
           titleFont: { family: 'Inter' },
+          footerFont: { family: 'Inter', weight: '600' },
+          callbacks: {
+            title: (items) => {
+              if (!items.length) return '';
+              const chartInst = items[0].chart;
+              const b = (chartInst.$buckets || [])[items[0].dataIndex];
+              if (!b) return items[0].label;
+              return formatBucketTooltipTitle(b, chartInst.$bucketSeconds || 3600);
+            },
+            footer: (items) => {
+              const total = items.reduce((sum, item) => sum + (Number(item.parsed.y) || 0), 0);
+              return `Total: ${total.toLocaleString()}`;
+            },
+          },
         },
       },
     },
   });
+  chart.$buckets = [];
+  chart.$bucketSeconds = 3600;
+  return chart;
 }
 
 function initCharts() {
@@ -757,70 +988,88 @@ function initCharts() {
   ssdpChart = createStackedChart('ssdpMetricsChart');
 }
 
-function updateStackedChartData(chart, curr, prev) {
-  const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-  let deltaForwarded = 0;
-  let deltaPartial = 0;
-  let deltaDropped = 0;
-
-  if (prev) {
-    deltaForwarded = Math.max(0, curr.forwarded - prev.forwarded);
-    deltaPartial = Math.max(0, curr.partially_forwarded - prev.partially_forwarded);
-    deltaDropped = Math.max(0, curr.dropped - prev.dropped);
-  }
-
-  chart.data.labels.push(timestamp);
-  chart.data.datasets[0].data.push(deltaForwarded);
-  chart.data.datasets[1].data.push(deltaPartial);
-  chart.data.datasets[2].data.push(deltaDropped);
-
-  if (chart.data.labels.length > chartWindowSize) {
-    chart.data.labels.shift();
-    chart.data.datasets.forEach(dataset => dataset.data.shift());
-  }
-
+function updateChartThemeColors(chart) {
+  if (!chart) return;
   const getGridColor = () => getComputedStyle(document.documentElement).getPropertyValue('--border-color').trim();
   const getTextColor = () => getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim();
-
-  chart.options.scales.x.grid.color = getGridColor();
   chart.options.scales.x.ticks.color = getTextColor();
   chart.options.scales.y.grid.color = getGridColor();
   chart.options.scales.y.ticks.color = getTextColor();
   chart.options.plugins.legend.labels.color = getTextColor();
-
   chart.update('none');
+}
+
+function renderStackedBarChart(chart, buckets, bucketSeconds, protocolKey) {
+  if (!chart) return;
+  const totalSpanHours = buckets.length > 0
+    ? ((buckets[buckets.length - 1].end_timestamp - buckets[0].timestamp) / 3600)
+    : 0;
+
+  chart.$buckets = buckets;
+  chart.$bucketSeconds = bucketSeconds;
+  chart.data.labels = buckets.map(b => formatBucketLabel(b, bucketSeconds, totalSpanHours));
+  chart.data.datasets[0].data = buckets.map(b => (b[protocolKey] && b[protocolKey].forwarded) || 0);
+  chart.data.datasets[1].data = buckets.map(b => (b[protocolKey] && b[protocolKey].partially_forwarded) || 0);
+  chart.data.datasets[2].data = buckets.map(b => (b[protocolKey] && b[protocolKey].dropped) || 0);
+
+  updateChartThemeColors(chart);
 }
 
 /* ==========================================================================
    Clear Statistics Action Handler
    ========================================================================== */
+function updateClearStatsButtonState() {
+  const anyChecked =
+    Boolean(document.getElementById('chkClearGlobal')?.checked) ||
+    Boolean(document.getElementById('chkClearHourly')?.checked) ||
+    Boolean(document.getElementById('chkClearTracking')?.checked);
+  const btn = document.getElementById('btnConfirmClearStats');
+  if (btn) btn.disabled = !anyChecked;
+}
+
 function confirmClearStats() {
-  const chk = document.getElementById('chkClearTracking');
-  if (chk) chk.checked = false;
+  const chkGlobal = document.getElementById('chkClearGlobal');
+  const chkHourly = document.getElementById('chkClearHourly');
+  const chkTracking = document.getElementById('chkClearTracking');
+  if (chkGlobal) chkGlobal.checked = true;
+  if (chkHourly) chkHourly.checked = true;
+  if (chkTracking) chkTracking.checked = false;
+  updateClearStatsButtonState();
   toggleModal('clearStatsModal', true);
 }
 
 async function executeClearStats() {
+  const clearGlobal = Boolean(document.getElementById('chkClearGlobal')?.checked);
+  const clearHourly = Boolean(document.getElementById('chkClearHourly')?.checked);
+  const clearTracking = Boolean(document.getElementById('chkClearTracking')?.checked);
+  if (!clearGlobal && !clearHourly && !clearTracking) {
+    return;
+  }
+
   toggleModal('clearStatsModal', false);
-  const clearTracking = document.getElementById('chkClearTracking')?.checked || false;
 
   try {
     const res = await fetchApi('/api/clear', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clear_tracking: clearTracking })
+      body: JSON.stringify({
+        clear_global: clearGlobal,
+        clear_hourly: clearHourly,
+        clear_tracking: clearTracking,
+      }),
     });
     if (res.status === 'ok') {
-      [mdnsChart, ssdpChart].forEach(chart => {
-        if (chart) {
-          chart.data.labels = [];
-          chart.data.datasets.forEach(dataset => { dataset.data = []; });
-          chart.update();
-        }
-      });
-      lastMdnsStats = null;
-      lastSsdpStats = null;
+      if (clearHourly) {
+        [mdnsChart, ssdpChart].forEach(chart => {
+          if (chart) {
+            chart.$buckets = [];
+            chart.data.labels = [];
+            chart.data.datasets.forEach(dataset => { dataset.data = []; });
+            chart.update('none');
+          }
+        });
+        lastStatsHistoryData = null;
+      }
 
       if (clearTracking && currentMainView === 'history') {
         loadHistoryData(1);
@@ -861,7 +1110,9 @@ function switchMainView(view) {
   if (viewSsdp) viewSsdp.classList.toggle('hidden', view !== 'ssdp');
   if (viewConfig) viewConfig.classList.toggle('hidden', view !== 'config');
 
-  if (view === 'history') {
+  if (view === 'live') {
+    refreshData();
+  } else if (view === 'history') {
     loadHistoryData(currentHistoryPage);
   } else if (view === 'ssdp') {
     loadSsdpHistory(currentSsdpPage);
@@ -2370,7 +2621,7 @@ function onTrackingConfigChange() {
     fieldsWrap.style.opacity = enabled ? '1' : '0.5';
   }
 
-  const retention = Math.max(1, parseInt(inpRetention ? inpRetention.value : '7', 10) || 7);
+  const retention = Math.min(365, Math.max(1, parseInt(inpRetention ? inpRetention.value : '7', 10) || 7));
   const maxRecords = Math.max(0, parseInt(inpMaxRecords ? inpMaxRecords.value : '50000', 10) || 0);
   const flushSecs = Math.max(1, parseInt(inpFlush ? inpFlush.value : '3600', 10) || 3600);
   const dbPath = (inpDbPath ? inpDbPath.value.trim() : '') || '/var/lib/mdns-sieve/responses.db';

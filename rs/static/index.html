@@ -103,13 +103,24 @@
 
     <!-- Live Dashboard View Container -->
     <div id="liveDashboardView">
+      <section class="dashboard-card dashboard-toolbar">
+        <div class="dashboard-toolbar-left">
+          <span class="dashboard-toolbar-label">Time Range</span>
+          <div id="dashboardRangeButtons" class="range-btn-group" role="group" aria-label="Dashboard time range"></div>
+        </div>
+        <span id="dashboardInMemoryBadge" class="in-memory-pill hidden" title="SQLite history tracking is disabled. Hourly statistics are kept in memory only and reset when the daemon restarts.">
+          <i data-lucide="info"></i>
+          <span>In-memory only</span>
+        </span>
+      </section>
+
       <main class="dashboard-grid">
         <!-- mDNS Dashboard Section -->
         <section class="dashboard-card dashboard-section">
           <div class="card-header dashboard-section-header">
             <div>
               <h2>mDNS</h2>
-              <span class="card-subtitle">Multicast DNS traffic breakdown and real-time stacked rate</span>
+              <span class="card-subtitle">Multicast DNS traffic breakdown and historical volume</span>
             </div>
           </div>
           <div class="dashboard-section-body">
@@ -117,18 +128,22 @@
               <div class="summary-stat">
                 <span class="summary-stat-label">Total</span>
                 <span class="summary-stat-value" id="valMdnsTotal">0</span>
+                <span class="summary-stat-alltime" id="valMdnsTotalAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm forwarded"></span> Forwarded</span>
                 <span class="summary-stat-value text-green" id="valMdnsForwarded">0</span>
+                <span class="summary-stat-alltime" id="valMdnsForwardedAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm partially-forwarded"></span> Partially Forwarded</span>
                 <span class="summary-stat-value text-yellow" id="valMdnsPartiallyForwarded">0</span>
+                <span class="summary-stat-alltime" id="valMdnsPartiallyForwardedAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm dropped"></span> Dropped</span>
                 <span class="summary-stat-value text-red" id="valMdnsDropped">0</span>
+                <span class="summary-stat-alltime" id="valMdnsDroppedAllTime">All-time: 0</span>
               </div>
             </div>
 
@@ -152,7 +167,7 @@
                 <h2>SSDP</h2>
                 <span id="ssdpDashboardStatusBadge" class="badge hidden">Disabled</span>
               </div>
-              <span class="card-subtitle">Simple Service Discovery Protocol traffic breakdown and real-time stacked rate</span>
+              <span class="card-subtitle">Simple Service Discovery Protocol traffic breakdown and historical volume</span>
             </div>
           </div>
           <div class="dashboard-section-body">
@@ -160,18 +175,22 @@
               <div class="summary-stat">
                 <span class="summary-stat-label">Total</span>
                 <span class="summary-stat-value" id="valSsdpTotal">0</span>
+                <span class="summary-stat-alltime" id="valSsdpTotalAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm forwarded"></span> Forwarded</span>
                 <span class="summary-stat-value text-green" id="valSsdpForwarded">0</span>
+                <span class="summary-stat-alltime" id="valSsdpForwardedAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm partially-forwarded"></span> Partially Forwarded</span>
                 <span class="summary-stat-value text-yellow" id="valSsdpPartiallyForwarded">0</span>
+                <span class="summary-stat-alltime" id="valSsdpPartiallyForwardedAllTime">All-time: 0</span>
               </div>
               <div class="summary-stat">
                 <span class="summary-stat-label"><span class="disp-dot sm dropped"></span> Dropped</span>
                 <span class="summary-stat-value text-red" id="valSsdpDropped">0</span>
+                <span class="summary-stat-alltime" id="valSsdpDroppedAllTime">All-time: 0</span>
               </div>
             </div>
 
@@ -658,8 +677,8 @@
               <div class="config-form-grid">
                 <div class="form-group">
                   <label for="cfgTrackingRetention">Retention Period (days)</label>
-                  <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="3650" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
-                  <p class="help-text">Automatically prune messages older than this number of days.</p>
+                  <input type="number" id="cfgTrackingRetention" class="config-input" min="1" max="365" value="7" onchange="onTrackingConfigChange()" oninput="onTrackingConfigChange()">
+                  <p class="help-text">Automatically prune messages and hourly statistics older than this number of days.</p>
                 </div>
                 <div class="form-group">
                   <label for="cfgTrackingMaxRecords">Max Stored Messages (0 = unlimited)</label>
@@ -806,15 +825,34 @@
         <button onclick="toggleModal('clearStatsModal', false)" class="btn btn-icon"><i data-lucide="x"></i></button>
       </div>
       <div class="modal-body">
-        <p style="margin-bottom: 16px; font-size: 14px; line-height: 1.5;">Are you sure you want to clear the top-level message statistics? This will reset all message counts on the dashboard.</p>
-        <div style="display: flex; align-items: center; gap: 10px; padding: 12px; background-color: var(--btn-secondary-bg); border: 1px solid var(--border-color); border-radius: 8px;">
-          <input type="checkbox" id="chkClearTracking" style="width: 18px; height: 18px; cursor: pointer; accent-color: var(--color-primary);">
-          <label for="chkClearTracking" style="cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-primary); user-select: none;">Also clear message history database</label>
+        <p style="margin-bottom: 14px; font-size: 14px; line-height: 1.5;">Select which statistics and history records to clear:</p>
+        <div class="clear-options-list">
+          <label class="clear-option-item" for="chkClearGlobal">
+            <input type="checkbox" id="chkClearGlobal" checked onchange="updateClearStatsButtonState()">
+            <div class="clear-option-text">
+              <span class="clear-option-title">All-time statistics counters</span>
+              <span class="clear-option-desc">Resets cumulative all-time packet counts for mDNS and SSDP.</span>
+            </div>
+          </label>
+          <label class="clear-option-item" for="chkClearHourly">
+            <input type="checkbox" id="chkClearHourly" checked onchange="updateClearStatsButtonState()">
+            <div class="clear-option-text">
+              <span class="clear-option-title">Hourly statistics history &amp; dashboard graphs</span>
+              <span class="clear-option-desc">Clears stored hourly buckets and resets the dashboard charts.</span>
+            </div>
+          </label>
+          <label class="clear-option-item" for="chkClearTracking">
+            <input type="checkbox" id="chkClearTracking" onchange="updateClearStatsButtonState()">
+            <div class="clear-option-text">
+              <span class="clear-option-title">Raw mDNS &amp; SSDP message history database</span>
+              <span class="clear-option-desc">Purges stored packet inspection logs in the mDNS and SSDP history tables.</span>
+            </div>
+          </label>
         </div>
       </div>
       <div class="modal-footer">
         <button onclick="toggleModal('clearStatsModal', false)" class="btn btn-secondary">Cancel</button>
-        <button onclick="executeClearStats()" class="btn btn-danger">Clear Stats</button>
+        <button id="btnConfirmClearStats" onclick="executeClearStats()" class="btn btn-danger">Clear Selected</button>
       </div>
     </div>
   </div>
