@@ -179,6 +179,41 @@ pub struct SsdpHistoryFilterParams {
     pub to_time: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HourlyStatsCounts {
+    pub mdns_total: u64,
+    pub mdns_forwarded: u64,
+    pub mdns_partially_forwarded: u64,
+    pub mdns_dropped: u64,
+    pub ssdp_total: u64,
+    pub ssdp_forwarded: u64,
+    pub ssdp_partially_forwarded: u64,
+    pub ssdp_dropped: u64,
+}
+
+impl HourlyStatsCounts {
+    pub fn is_empty(&self) -> bool {
+        self.mdns_total == 0 && self.ssdp_total == 0
+    }
+
+    pub fn add_assign(&mut self, other: &HourlyStatsCounts) {
+        self.mdns_total += other.mdns_total;
+        self.mdns_forwarded += other.mdns_forwarded;
+        self.mdns_partially_forwarded += other.mdns_partially_forwarded;
+        self.mdns_dropped += other.mdns_dropped;
+        self.ssdp_total += other.ssdp_total;
+        self.ssdp_forwarded += other.ssdp_forwarded;
+        self.ssdp_partially_forwarded += other.ssdp_partially_forwarded;
+        self.ssdp_dropped += other.ssdp_dropped;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HourlyStatsRow {
+    pub hour_ts: i64,
+    pub counts: HourlyStatsCounts,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct HistoryFilterParams {
     pub page: Option<usize>,
@@ -288,6 +323,18 @@ impl DatabaseManager {
                 );
                 CREATE INDEX IF NOT EXISTS idx_ssdp_messages_timestamp_id ON ssdp_messages (timestamp DESC, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_ssdp_messages_method ON ssdp_messages (method);
+
+                CREATE TABLE IF NOT EXISTS hourly_stats (
+                    hour_ts INTEGER PRIMARY KEY,
+                    mdns_total INTEGER NOT NULL DEFAULT 0,
+                    mdns_forwarded INTEGER NOT NULL DEFAULT 0,
+                    mdns_partially_forwarded INTEGER NOT NULL DEFAULT 0,
+                    mdns_dropped INTEGER NOT NULL DEFAULT 0,
+                    ssdp_total INTEGER NOT NULL DEFAULT 0,
+                    ssdp_forwarded INTEGER NOT NULL DEFAULT 0,
+                    ssdp_partially_forwarded INTEGER NOT NULL DEFAULT 0,
+                    ssdp_dropped INTEGER NOT NULL DEFAULT 0
+                );
             ";
             let _ = conn.execute_batch(schema);
             // Add SSDP counter columns to existing global_stats tables if missing
@@ -372,6 +419,11 @@ impl DatabaseManager {
         if let Ok(conn) = self.get_connection() {
             let _ = conn.execute("DELETE FROM messages WHERE timestamp < ?1", params![threshold]);
             let _ = conn.execute("DELETE FROM ssdp_messages WHERE timestamp < ?1", params![threshold]);
+
+            let now_secs = now as i64;
+            let current_hour_ts = now_secs.div_euclid(3600) * 3600;
+            let hourly_cutoff = current_hour_ts - (retention_days.max(1) as i64 * 86400);
+            let _ = conn.execute("DELETE FROM hourly_stats WHERE hour_ts < ?1", params![hourly_cutoff]);
 
             if max_records > 0 {
                 let count: usize = conn.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0)).unwrap_or(0);
@@ -639,6 +691,125 @@ impl DatabaseManager {
             let _ = conn.execute("DELETE FROM message_items", []);
             let _ = conn.execute("DELETE FROM messages", []);
             let _ = conn.execute("DELETE FROM ssdp_messages", []);
+        }
+    }
+
+    pub fn save_hourly_buckets(&self, buckets: &[HourlyStatsRow]) {
+        if buckets.is_empty() {
+            return;
+        }
+        if let Ok(mut conn) = self.get_connection() {
+            let tx = match conn.transaction() {
+                Ok(tx) => tx,
+                Err(_) => return,
+            };
+            {
+                let mut stmt = match tx.prepare(
+                    "INSERT INTO hourly_stats (
+                        hour_ts,
+                        mdns_total, mdns_forwarded, mdns_partially_forwarded, mdns_dropped,
+                        ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(hour_ts) DO UPDATE SET
+                        mdns_total = excluded.mdns_total,
+                        mdns_forwarded = excluded.mdns_forwarded,
+                        mdns_partially_forwarded = excluded.mdns_partially_forwarded,
+                        mdns_dropped = excluded.mdns_dropped,
+                        ssdp_total = excluded.ssdp_total,
+                        ssdp_forwarded = excluded.ssdp_forwarded,
+                        ssdp_partially_forwarded = excluded.ssdp_partially_forwarded,
+                        ssdp_dropped = excluded.ssdp_dropped"
+                ) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                for row in buckets {
+                    let c = &row.counts;
+                    let _ = stmt.execute(params![
+                        row.hour_ts,
+                        c.mdns_total,
+                        c.mdns_forwarded,
+                        c.mdns_partially_forwarded,
+                        c.mdns_dropped,
+                        c.ssdp_total,
+                        c.ssdp_forwarded,
+                        c.ssdp_partially_forwarded,
+                        c.ssdp_dropped,
+                    ]);
+                }
+            }
+            let _ = tx.commit();
+        }
+    }
+
+    pub fn load_hourly_bucket(&self, hour_ts: i64) -> Option<HourlyStatsCounts> {
+        let conn = self.get_connection().ok()?;
+        conn.query_row(
+            "SELECT mdns_total, mdns_forwarded, mdns_partially_forwarded, mdns_dropped,
+                    ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
+             FROM hourly_stats WHERE hour_ts = ?1",
+            params![hour_ts],
+            |row| {
+                Ok(HourlyStatsCounts {
+                    mdns_total: row.get(0)?,
+                    mdns_forwarded: row.get(1)?,
+                    mdns_partially_forwarded: row.get(2)?,
+                    mdns_dropped: row.get(3)?,
+                    ssdp_total: row.get(4)?,
+                    ssdp_forwarded: row.get(5)?,
+                    ssdp_partially_forwarded: row.get(6)?,
+                    ssdp_dropped: row.get(7)?,
+                })
+            },
+        )
+        .ok()
+    }
+
+    pub fn query_hourly_stats(&self, from_hour_ts: i64) -> Vec<HourlyStatsRow> {
+        let mut results = Vec::new();
+        if let Ok(conn) = self.get_connection() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT hour_ts,
+                        mdns_total, mdns_forwarded, mdns_partially_forwarded, mdns_dropped,
+                        ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
+                 FROM hourly_stats
+                 WHERE hour_ts >= ?1
+                 ORDER BY hour_ts ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![from_hour_ts], |row| {
+                    Ok(HourlyStatsRow {
+                        hour_ts: row.get(0)?,
+                        counts: HourlyStatsCounts {
+                            mdns_total: row.get(1)?,
+                            mdns_forwarded: row.get(2)?,
+                            mdns_partially_forwarded: row.get(3)?,
+                            mdns_dropped: row.get(4)?,
+                            ssdp_total: row.get(5)?,
+                            ssdp_forwarded: row.get(6)?,
+                            ssdp_partially_forwarded: row.get(7)?,
+                            ssdp_dropped: row.get(8)?,
+                        },
+                    })
+                }) {
+                    for r in rows.flatten() {
+                        results.push(r);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    pub fn earliest_hourly_timestamp(&self) -> Option<i64> {
+        let conn = self.get_connection().ok()?;
+        conn.query_row("SELECT MIN(hour_ts) FROM hourly_stats", [], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten()
+    }
+
+    pub fn clear_hourly_stats(&self) {
+        if let Ok(conn) = self.get_connection() {
+            let _ = conn.execute("DELETE FROM hourly_stats", []);
         }
     }
 
@@ -1076,6 +1247,118 @@ mod tests {
         let (pruned_items, pruned_total) = db.get_ssdp_history(&SsdpHistoryFilterParams::default());
         assert_eq!(pruned_total, 1);
         assert_eq!(pruned_items.len(), 1);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_hourly_stats_upsert_query_and_clear() {
+        let (db, path) = temp_db();
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let current_hour = now_secs.div_euclid(3600) * 3600;
+        let prev_hour = current_hour - 3600;
+
+        assert_eq!(db.earliest_hourly_timestamp(), None);
+        assert_eq!(db.load_hourly_bucket(current_hour), None);
+
+        let initial_rows = vec![
+            HourlyStatsRow {
+                hour_ts: prev_hour,
+                counts: HourlyStatsCounts {
+                    mdns_total: 10,
+                    mdns_forwarded: 6,
+                    mdns_partially_forwarded: 1,
+                    mdns_dropped: 3,
+                    ssdp_total: 4,
+                    ssdp_forwarded: 2,
+                    ssdp_partially_forwarded: 1,
+                    ssdp_dropped: 1,
+                },
+            },
+            HourlyStatsRow {
+                hour_ts: current_hour,
+                counts: HourlyStatsCounts {
+                    mdns_total: 5,
+                    mdns_forwarded: 5,
+                    ..Default::default()
+                },
+            },
+        ];
+        db.save_hourly_buckets(&initial_rows);
+
+        assert_eq!(db.earliest_hourly_timestamp(), Some(prev_hour));
+        assert_eq!(db.load_hourly_bucket(prev_hour), Some(initial_rows[0].counts));
+
+        // Upsert overwrites cleanly
+        let updated_current = HourlyStatsCounts {
+            mdns_total: 12,
+            mdns_forwarded: 9,
+            mdns_partially_forwarded: 1,
+            mdns_dropped: 2,
+            ssdp_total: 3,
+            ssdp_forwarded: 3,
+            ssdp_partially_forwarded: 0,
+            ssdp_dropped: 0,
+        };
+        db.save_hourly_buckets(&[HourlyStatsRow {
+            hour_ts: current_hour,
+            counts: updated_current,
+        }]);
+        assert_eq!(db.load_hourly_bucket(current_hour), Some(updated_current));
+
+        let queried = db.query_hourly_stats(prev_hour);
+        assert_eq!(queried.len(), 2);
+        assert_eq!(queried[0].hour_ts, prev_hour);
+        assert_eq!(queried[1].counts, updated_current);
+
+        let queried_only_current = db.query_hourly_stats(current_hour);
+        assert_eq!(queried_only_current.len(), 1);
+        assert_eq!(queried_only_current[0].hour_ts, current_hour);
+
+        db.clear_hourly_stats();
+        assert_eq!(db.earliest_hourly_timestamp(), None);
+        assert!(db.query_hourly_stats(0).is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_hourly_stats_pruned_by_retention_not_max_records() {
+        let (db, path) = temp_db();
+        let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let current_hour = now_secs.div_euclid(3600) * 3600;
+
+        let expired_hour = current_hour - (8 * 86400);
+        let boundary_hour = current_hour - (7 * 86400);
+        let recent_hour = current_hour - 3600;
+
+        db.save_hourly_buckets(&[
+            HourlyStatsRow {
+                hour_ts: expired_hour,
+                counts: HourlyStatsCounts { mdns_total: 1, mdns_forwarded: 1, ..Default::default() },
+            },
+            HourlyStatsRow {
+                hour_ts: boundary_hour,
+                counts: HourlyStatsCounts { mdns_total: 2, mdns_forwarded: 2, ..Default::default() },
+            },
+            HourlyStatsRow {
+                hour_ts: recent_hour,
+                counts: HourlyStatsCounts { mdns_total: 3, mdns_forwarded: 3, ..Default::default() },
+            },
+            HourlyStatsRow {
+                hour_ts: current_hour,
+                counts: HourlyStatsCounts { mdns_total: 4, mdns_forwarded: 4, ..Default::default() },
+            },
+        ]);
+
+        // max_records = 1 must NOT cap hourly_stats
+        db.prune_old_records(7, 1);
+
+        let remaining = db.query_hourly_stats(0);
+        assert_eq!(remaining.len(), 3);
+        assert_eq!(remaining[0].hour_ts, boundary_hour);
+        assert_eq!(remaining[1].hour_ts, recent_hour);
+        assert_eq!(remaining[2].hour_ts, current_hour);
 
         let _ = fs::remove_file(path);
     }
