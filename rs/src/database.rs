@@ -694,52 +694,70 @@ impl DatabaseManager {
         }
     }
 
-    pub fn save_hourly_buckets(&self, buckets: &[HourlyStatsRow]) {
+    pub fn save_hourly_buckets(&self, buckets: &[HourlyStatsRow]) -> bool {
         if buckets.is_empty() {
-            return;
+            return true;
         }
-        if let Ok(mut conn) = self.get_connection() {
-            let tx = match conn.transaction() {
-                Ok(tx) => tx,
-                Err(_) => return,
+        let mut conn = match self.get_connection() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[DB] Failed to open database to save hourly stats: {}", e);
+                return false;
+            }
+        };
+        let tx = match conn.transaction() {
+            Ok(tx) => tx,
+            Err(e) => {
+                eprintln!("[DB] Failed to start transaction for hourly stats: {}", e);
+                return false;
+            }
+        };
+        {
+            let mut stmt = match tx.prepare(
+                "INSERT INTO hourly_stats (
+                    hour_ts,
+                    mdns_total, mdns_forwarded, mdns_partially_forwarded, mdns_dropped,
+                    ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(hour_ts) DO UPDATE SET
+                    mdns_total = excluded.mdns_total,
+                    mdns_forwarded = excluded.mdns_forwarded,
+                    mdns_partially_forwarded = excluded.mdns_partially_forwarded,
+                    mdns_dropped = excluded.mdns_dropped,
+                    ssdp_total = excluded.ssdp_total,
+                    ssdp_forwarded = excluded.ssdp_forwarded,
+                    ssdp_partially_forwarded = excluded.ssdp_partially_forwarded,
+                    ssdp_dropped = excluded.ssdp_dropped"
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("[DB] Failed to prepare hourly stats upsert statement: {}", e);
+                    return false;
+                }
             };
-            {
-                let mut stmt = match tx.prepare(
-                    "INSERT INTO hourly_stats (
-                        hour_ts,
-                        mdns_total, mdns_forwarded, mdns_partially_forwarded, mdns_dropped,
-                        ssdp_total, ssdp_forwarded, ssdp_partially_forwarded, ssdp_dropped
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                     ON CONFLICT(hour_ts) DO UPDATE SET
-                        mdns_total = excluded.mdns_total,
-                        mdns_forwarded = excluded.mdns_forwarded,
-                        mdns_partially_forwarded = excluded.mdns_partially_forwarded,
-                        mdns_dropped = excluded.mdns_dropped,
-                        ssdp_total = excluded.ssdp_total,
-                        ssdp_forwarded = excluded.ssdp_forwarded,
-                        ssdp_partially_forwarded = excluded.ssdp_partially_forwarded,
-                        ssdp_dropped = excluded.ssdp_dropped"
-                ) {
-                    Ok(s) => s,
-                    Err(_) => return,
-                };
-                for row in buckets {
-                    let c = &row.counts;
-                    let _ = stmt.execute(params![
-                        row.hour_ts,
-                        c.mdns_total,
-                        c.mdns_forwarded,
-                        c.mdns_partially_forwarded,
-                        c.mdns_dropped,
-                        c.ssdp_total,
-                        c.ssdp_forwarded,
-                        c.ssdp_partially_forwarded,
-                        c.ssdp_dropped,
-                    ]);
+            for row in buckets {
+                let c = &row.counts;
+                if let Err(e) = stmt.execute(params![
+                    row.hour_ts,
+                    c.mdns_total,
+                    c.mdns_forwarded,
+                    c.mdns_partially_forwarded,
+                    c.mdns_dropped,
+                    c.ssdp_total,
+                    c.ssdp_forwarded,
+                    c.ssdp_partially_forwarded,
+                    c.ssdp_dropped,
+                ]) {
+                    eprintln!("[DB] Failed to upsert hourly stats for hour_ts {}: {}", row.hour_ts, e);
+                    return false;
                 }
             }
-            let _ = tx.commit();
         }
+        if let Err(e) = tx.commit() {
+            eprintln!("[DB] Failed to commit hourly stats transaction: {}", e);
+            return false;
+        }
+        true
     }
 
     pub fn load_hourly_bucket(&self, hour_ts: i64) -> Option<HourlyStatsCounts> {

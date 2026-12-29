@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use axum::{
@@ -41,27 +42,50 @@ pub struct FlushTask {
     ssdp_stats: (u64, u64, u64, u64),
     hourly_buckets: Vec<HourlyStatsRow>,
     prune_params: Option<(u32, usize)>,
+    db_write_lock: Arc<StdMutex<()>>,
+    in_flight_hourly: Arc<StdMutex<BTreeMap<i64, HourlyStatsCounts>>>,
+    flushed_completed_hours: Vec<(i64, HourlyStatsCounts)>,
+    clear_global_gen: Arc<AtomicU64>,
+    expected_global_gen: u64,
+    clear_hourly_gen: Arc<AtomicU64>,
+    expected_hourly_gen: u64,
+    clear_tracking_gen: Arc<AtomicU64>,
+    expected_tracking_gen: u64,
 }
 
 impl FlushTask {
     pub fn execute(self) {
-        if !self.messages.is_empty() {
+        let _guard = self.db_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.messages.is_empty()
+            && self.clear_tracking_gen.load(Ordering::Acquire) == self.expected_tracking_gen
+        {
             self.db.batch_insert_messages(&self.messages);
         }
-        let (total, forwarded, partially_forwarded, dropped) = self.stats;
-        let (s_total, s_forwarded, s_partially_forwarded, s_dropped) = self.ssdp_stats;
-        self.db.save_global_stats(
-            total,
-            forwarded,
-            partially_forwarded,
-            dropped,
-            s_total,
-            s_forwarded,
-            s_partially_forwarded,
-            s_dropped,
-        );
-        if !self.hourly_buckets.is_empty() {
-            self.db.save_hourly_buckets(&self.hourly_buckets);
+        if self.clear_global_gen.load(Ordering::Acquire) == self.expected_global_gen {
+            let (total, forwarded, partially_forwarded, dropped) = self.stats;
+            let (s_total, s_forwarded, s_partially_forwarded, s_dropped) = self.ssdp_stats;
+            self.db.save_global_stats(
+                total,
+                forwarded,
+                partially_forwarded,
+                dropped,
+                s_total,
+                s_forwarded,
+                s_partially_forwarded,
+                s_dropped,
+            );
+        }
+        if !self.hourly_buckets.is_empty()
+            && self.clear_hourly_gen.load(Ordering::Acquire) == self.expected_hourly_gen
+        {
+            if self.db.save_hourly_buckets(&self.hourly_buckets) {
+                let mut in_flight = self.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner());
+                for (ts, counts) in self.flushed_completed_hours {
+                    if in_flight.get(&ts) == Some(&counts) {
+                        in_flight.remove(&ts);
+                    }
+                }
+            }
         }
         if let Some((retention_days, max_records)) = self.prune_params {
             self.db.prune_old_records(retention_days, max_records);
@@ -95,6 +119,12 @@ pub struct CommandServerManager {
     current_hour_ts: i64,
     current_hour_stats: HourlyStatsCounts,
     hourly_buckets: BTreeMap<i64, HourlyStatsCounts>,
+    hourly_db_source: Option<String>,
+    in_flight_hourly: Arc<StdMutex<BTreeMap<i64, HourlyStatsCounts>>>,
+    db_write_lock: Arc<StdMutex<()>>,
+    clear_global_gen: Arc<AtomicU64>,
+    clear_hourly_gen: Arc<AtomicU64>,
+    clear_tracking_gen: Arc<AtomicU64>,
 }
 
 impl CommandServerManager {
@@ -103,7 +133,17 @@ impl CommandServerManager {
         tracking_config: Option<TrackingConfig>,
         configured_interfaces: Vec<String>,
     ) -> Self {
+        Self::new_at(config_server, tracking_config, configured_interfaces, now_unix_secs())
+    }
+
+    pub(crate) fn new_at(
+        config_server: Option<WebServerConfig>,
+        tracking_config: Option<TrackingConfig>,
+        configured_interfaces: Vec<String>,
+        now_secs: i64,
+    ) -> Self {
         let mut db_manager = None;
+        let mut hourly_db_source = None;
         let mut stats_total = 0;
         let mut stats_forwarded = 0;
         let mut stats_partially_forwarded = 0;
@@ -112,7 +152,7 @@ impl CommandServerManager {
         let mut ssdp_stats_forwarded = 0;
         let mut ssdp_stats_partially_forwarded = 0;
         let mut ssdp_stats_dropped = 0;
-        let current_hour_ts = floor_to_hour(now_unix_secs());
+        let current_hour_ts = floor_to_hour(now_secs);
         let mut current_hour_stats = HourlyStatsCounts::default();
 
         if let Some(ref tc) = tracking_config {
@@ -128,6 +168,7 @@ impl CommandServerManager {
                 ssdp_stats_partially_forwarded = spf;
                 ssdp_stats_dropped = sd;
                 current_hour_stats = db.load_hourly_bucket(current_hour_ts).unwrap_or_default();
+                hourly_db_source = Some(tc.db_path.clone());
                 db_manager = Some(db);
             }
         }
@@ -155,6 +196,12 @@ impl CommandServerManager {
             current_hour_ts,
             current_hour_stats,
             hourly_buckets: BTreeMap::new(),
+            hourly_db_source,
+            in_flight_hourly: Arc::new(StdMutex::new(BTreeMap::new())),
+            db_write_lock: Arc::new(StdMutex::new(())),
+            clear_global_gen: Arc::new(AtomicU64::new(0)),
+            clear_hourly_gen: Arc::new(AtomicU64::new(0)),
+            clear_tracking_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -262,20 +309,32 @@ impl CommandServerManager {
         self.flush_stats(true);
 
         let old_db_opt = self.db_manager.clone();
-        let old_db_path = self.tracking_config.as_ref().map(|tc| tc.db_path.as_str());
+        let old_db_path = self.tracking_config.as_ref().map(|tc| tc.db_path.clone());
         let old_retention_days = self.effective_retention_days();
         match &new_data.tracking {
             Some(tc) if tc.enabled => {
-                let need_new_db = self.db_manager.is_none() || old_db_path != Some(tc.db_path.as_str());
+                let need_new_db = self.db_manager.is_none() || old_db_path.as_deref() != Some(tc.db_path.as_str());
                 if need_new_db {
                     let db = DatabaseManager::new(&tc.db_path);
-                    if old_db_opt.is_none() {
+                    if old_db_opt.is_none() && self.hourly_db_source.as_deref() == Some(tc.db_path.as_str()) {
+                        // Re-enabling the same DB: in-memory counts already include its previously saved totals
+                    } else if old_db_opt.is_none() && self.hourly_db_source.is_none() {
+                        // Pure in-memory -> existing DB: merge existing DB rows to avoid overwriting or losing history
                         if let Some(existing) = db.load_hourly_bucket(self.current_hour_ts) {
                             self.current_hour_stats.add_assign(&existing);
                         }
+                        for (&ts, counts) in self.hourly_buckets.iter_mut() {
+                            if let Some(existing) = db.load_hourly_bucket(ts) {
+                                counts.add_assign(&existing);
+                            }
+                        }
+                        self.hourly_db_source = Some(tc.db_path.clone());
                     } else {
+                        // Switched to a different DB path
                         self.hourly_buckets.clear();
+                        self.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner()).clear();
                         self.current_hour_stats = db.load_hourly_bucket(self.current_hour_ts).unwrap_or_default();
+                        self.hourly_db_source = Some(tc.db_path.clone());
                     }
                     self.db_manager = Some(db);
                 }
@@ -288,7 +347,11 @@ impl CommandServerManager {
                             self.hourly_buckets.insert(row.hour_ts, row.counts);
                         }
                     }
+                    if let Some(path) = old_db_path {
+                        self.hourly_db_source = Some(path);
+                    }
                 }
+                self.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.db_manager = None;
                 self.db_buffer_messages.clear();
             }
@@ -315,11 +378,15 @@ impl CommandServerManager {
     }
 
     pub fn record_message_deferred(&mut self, record: MessageRecord) -> Option<FlushTask> {
+        self.record_message_deferred_at(record, now_unix_secs())
+    }
+
+    pub(crate) fn record_message_deferred_at(&mut self, record: MessageRecord, now_secs: i64) -> Option<FlushTask> {
         let web_enabled = self.config_server.as_ref().map(|c| !c.disabled).unwrap_or(true);
         let tracking_enabled = self.tracking_config.as_ref().map(|c| c.enabled).unwrap_or(false);
 
         if web_enabled || tracking_enabled {
-            self.rollover_hour_if_needed(now_unix_secs());
+            self.rollover_hour_if_needed(now_secs);
             self.stats_total += 1;
             self.current_hour_stats.mdns_total += 1;
             if record.disposition == Disposition::Forwarded as u8 {
@@ -343,11 +410,15 @@ impl CommandServerManager {
     }
 
     pub fn record_ssdp_stats(&mut self, disposition: u8) -> Option<FlushTask> {
+        self.record_ssdp_stats_at(disposition, now_unix_secs())
+    }
+
+    pub(crate) fn record_ssdp_stats_at(&mut self, disposition: u8, now_secs: i64) -> Option<FlushTask> {
         let web_enabled = self.config_server.as_ref().map(|c| !c.disabled).unwrap_or(true);
         let tracking_enabled = self.tracking_config.as_ref().map(|c| c.enabled).unwrap_or(false);
 
         if web_enabled || tracking_enabled {
-            self.rollover_hour_if_needed(now_unix_secs());
+            self.rollover_hour_if_needed(now_secs);
             self.ssdp_stats_total += 1;
             self.current_hour_stats.ssdp_total += 1;
             match disposition {
@@ -387,9 +458,16 @@ impl CommandServerManager {
         self.last_flush_time = now;
 
         let messages = std::mem::take(&mut self.db_buffer_messages);
-        let mut hourly_buckets: Vec<HourlyStatsRow> = std::mem::take(&mut self.hourly_buckets)
-            .into_iter()
-            .map(|(hour_ts, counts)| HourlyStatsRow { hour_ts, counts })
+        let flushed_completed_hours: Vec<(i64, HourlyStatsCounts)> = {
+            let mut in_flight = self.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner());
+            for (ts, counts) in std::mem::take(&mut self.hourly_buckets) {
+                in_flight.insert(ts, counts);
+            }
+            in_flight.iter().map(|(&ts, &counts)| (ts, counts)).collect()
+        };
+        let mut hourly_buckets: Vec<HourlyStatsRow> = flushed_completed_hours
+            .iter()
+            .map(|&(hour_ts, counts)| HourlyStatsRow { hour_ts, counts })
             .collect();
         if !self.current_hour_stats.is_empty() {
             hourly_buckets.push(HourlyStatsRow {
@@ -423,6 +501,15 @@ impl CommandServerManager {
             ssdp_stats,
             hourly_buckets,
             prune_params,
+            db_write_lock: self.db_write_lock.clone(),
+            in_flight_hourly: self.in_flight_hourly.clone(),
+            flushed_completed_hours,
+            expected_global_gen: self.clear_global_gen.load(Ordering::Acquire),
+            clear_global_gen: self.clear_global_gen.clone(),
+            expected_hourly_gen: self.clear_hourly_gen.load(Ordering::Acquire),
+            clear_hourly_gen: self.clear_hourly_gen.clone(),
+            expected_tracking_gen: self.clear_tracking_gen.load(Ordering::Acquire),
+            clear_tracking_gen: self.clear_tracking_gen.clone(),
         })
     }
 
@@ -474,6 +561,7 @@ impl CommandServerManager {
                 let clear_hourly = payload.get("clear_hourly").and_then(|v| v.as_bool()).unwrap_or(true);
                 let clear_tracking = payload.get("clear_tracking").and_then(|v| v.as_bool()).unwrap_or(false);
                 if clear_global {
+                    self.clear_global_gen.fetch_add(1, Ordering::Release);
                     self.stats_total = 0;
                     self.stats_forwarded = 0;
                     self.stats_partially_forwarded = 0;
@@ -484,13 +572,17 @@ impl CommandServerManager {
                     self.ssdp_stats_dropped = 0;
                 }
                 if clear_hourly {
+                    self.clear_hourly_gen.fetch_add(1, Ordering::Release);
                     self.current_hour_stats = HourlyStatsCounts::default();
                     self.hourly_buckets.clear();
+                    self.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 }
                 if clear_tracking {
+                    self.clear_tracking_gen.fetch_add(1, Ordering::Release);
                     self.db_buffer_messages.clear();
                 }
                 if let Some(db) = &self.db_manager {
+                    let _guard = self.db_write_lock.lock().unwrap_or_else(|e| e.into_inner());
                     if clear_global {
                         db.save_global_stats(0, 0, 0, 0, 0, 0, 0, 0);
                     }
@@ -762,12 +854,16 @@ async fn api_stats_history(
     let (tracking_enabled, retention_days, current_hour_ts, current_hour_stats, in_memory_buckets, db_opt) = {
         let mut mgr = manager.lock().await;
         mgr.rollover_hour_if_needed(now_unix_secs());
+        let mut combined_buckets = mgr.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (&ts, &counts) in &mgr.hourly_buckets {
+            combined_buckets.insert(ts, counts);
+        }
         (
             mgr.is_tracking_enabled(),
             mgr.effective_retention_days(),
             mgr.current_hour_ts,
             mgr.current_hour_stats,
-            mgr.hourly_buckets.clone(),
+            combined_buckets,
             mgr.db_manager.clone(),
         )
     };
@@ -833,9 +929,10 @@ async fn api_clear(
     let clear_global = body.clear_global;
     let clear_hourly = body.clear_hourly;
     let clear_tracking = body.clear_tracking;
-    let db_opt = {
+    let (db_opt, db_write_lock) = {
         let mut mgr = manager.lock().await;
         if clear_global {
+            mgr.clear_global_gen.fetch_add(1, Ordering::Release);
             mgr.stats_total = 0;
             mgr.stats_forwarded = 0;
             mgr.stats_partially_forwarded = 0;
@@ -846,17 +943,21 @@ async fn api_clear(
             mgr.ssdp_stats_dropped = 0;
         }
         if clear_hourly {
+            mgr.clear_hourly_gen.fetch_add(1, Ordering::Release);
             mgr.current_hour_stats = HourlyStatsCounts::default();
             mgr.hourly_buckets.clear();
+            mgr.in_flight_hourly.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
         if clear_tracking {
+            mgr.clear_tracking_gen.fetch_add(1, Ordering::Release);
             mgr.db_buffer_messages.clear();
         }
-        mgr.db_manager.clone()
+        (mgr.db_manager.clone(), mgr.db_write_lock.clone())
     };
 
     if let Some(db) = db_opt {
         let _ = tokio::task::spawn_blocking(move || {
+            let _guard = db_write_lock.lock().unwrap_or_else(|e| e.into_inner());
             if clear_global {
                 db.save_global_stats(0, 0, 0, 0, 0, 0, 0, 0);
             }
@@ -1277,22 +1378,24 @@ mod tests {
             max_history_records: None,
         });
 
-        let mut mgr = CommandServerManager::new(None, tracking.clone(), vec!["eth0".to_string()]);
-        let start_hour = mgr.current_hour_ts;
+        let start_ts = now_unix_secs();
+        let start_hour = floor_to_hour(start_ts);
+        let mut mgr = CommandServerManager::new_at(None, tracking.clone(), vec!["eth0".to_string()], start_ts);
+        assert_eq!(mgr.current_hour_ts, start_hour);
 
         // mDNS: 1 = Forwarded, 2 = PartiallyForwarded, 0 = Dropped
-        mgr.record_message_deferred(make_dummy_mdns_record(1));
-        mgr.record_message_deferred(make_dummy_mdns_record(2));
-        mgr.record_message_deferred(make_dummy_mdns_record(0));
+        mgr.record_message_deferred_at(make_dummy_mdns_record(1), start_ts);
+        mgr.record_message_deferred_at(make_dummy_mdns_record(2), start_ts);
+        mgr.record_message_deferred_at(make_dummy_mdns_record(0), start_ts);
         // SSDP: 0 = Forwarded, 1 = PartiallyForwarded, 2 = Dropped
-        mgr.record_ssdp_stats(0);
-        mgr.record_ssdp_stats(1);
-        mgr.record_ssdp_stats(2);
+        mgr.record_ssdp_stats_at(0, start_ts);
+        mgr.record_ssdp_stats_at(1, start_ts);
+        mgr.record_ssdp_stats_at(2, start_ts);
 
         mgr.flush_stats(true);
 
-        // Simulate mid-hour restart reloading current hour
-        let mut mgr2 = CommandServerManager::new(None, tracking, vec!["eth0".to_string()]);
+        // Simulate mid-hour restart reloading current hour deterministically
+        let mut mgr2 = CommandServerManager::new_at(None, tracking, vec!["eth0".to_string()], start_ts);
         assert_eq!(mgr2.current_hour_ts, start_hour);
         assert_eq!(mgr2.current_hour_stats.mdns_total, 3);
         assert_eq!(mgr2.current_hour_stats.mdns_forwarded, 1);
@@ -1304,15 +1407,21 @@ mod tests {
         assert_eq!(mgr2.current_hour_stats.ssdp_dropped, 1);
 
         // Add another packet after reload and verify overlay replaces DB row (no double counting)
-        mgr2.record_message_deferred(make_dummy_mdns_record(1));
-        let mgr_arc = Arc::new(Mutex::new(mgr2));
-        let Json(resp) = api_stats_history(
-            State(mgr_arc),
-            Query(StatsHistoryQuery {
-                hours: Some(24),
-                tz_offset_minutes: Some(0),
-            }),
-        ).await;
+        mgr2.record_message_deferred_at(make_dummy_mdns_record(1), start_ts);
+        let db = mgr2.db_manager.as_ref().unwrap();
+        let db_rows = db.query_hourly_stats(start_hour - 23 * 3600);
+        let earliest_db_ts = db.earliest_hourly_timestamp();
+        let resp = build_stats_history_response(
+            mgr2.is_tracking_enabled(),
+            mgr2.effective_retention_days(),
+            mgr2.current_hour_ts,
+            mgr2.current_hour_stats,
+            &mgr2.hourly_buckets,
+            db_rows,
+            earliest_db_ts,
+            Some(24),
+            Some(0),
+        );
 
         assert_eq!(resp["status"], "ok");
         assert_eq!(resp["data"]["tracking_enabled"], true);
@@ -1321,6 +1430,142 @@ mod tests {
         assert_eq!(resp["data"]["totals"]["mdns"]["total"], 4);
         assert_eq!(resp["data"]["totals"]["mdns"]["forwarded"], 2);
         assert_eq!(resp["data"]["totals"]["ssdp"]["total"], 3);
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn test_toggle_tracking_off_and_on_no_double_count() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let db_path = std::env::temp_dir().join(format!("mdns_toggle_tracking_{}.db", nanos));
+        let now_ts = now_unix_secs();
+        let curr_hour = floor_to_hour(now_ts);
+
+        let mut cfg = AppConfigData {
+            interfaces: vec!["eth0".to_string()],
+            default_action: "forward".to_string(),
+            rewrite_mixed_packets: false,
+            forward_known_answers: false,
+            web_server: None,
+            tracking: Some(TrackingConfig {
+                enabled: true,
+                max_records: 1000,
+                db_path: db_path.to_string_lossy().to_string(),
+                flush_interval_seconds: 60,
+                retention_days: 7,
+                history_retention_days: None,
+                max_history_records: None,
+            }),
+            rules: vec![],
+            ssdp: None,
+        };
+
+        let mut mgr = CommandServerManager::new_at(None, cfg.tracking.clone(), vec!["eth0".to_string()], now_ts);
+        for _ in 0..3 {
+            mgr.record_message_deferred_at(make_dummy_mdns_record(1), now_ts);
+        }
+        mgr.flush_stats(true);
+        assert_eq!(mgr.current_hour_stats.mdns_total, 3);
+
+        // Toggle tracking OFF within the same hour
+        cfg.tracking.as_mut().unwrap().enabled = false;
+        mgr.apply_updated_config(cfg.clone()).unwrap();
+        assert!(!mgr.is_tracking_enabled());
+
+        // Record 2 more packets while disabled (5 total in memory)
+        for _ in 0..2 {
+            mgr.record_message_deferred_at(make_dummy_mdns_record(1), now_ts);
+        }
+        assert_eq!(mgr.current_hour_stats.mdns_total, 5);
+
+        // Re-enable tracking with the same DB path: must remain 5, NOT 8
+        cfg.tracking.as_mut().unwrap().enabled = true;
+        mgr.apply_updated_config(cfg.clone()).unwrap();
+        assert!(mgr.is_tracking_enabled());
+        assert_eq!(mgr.current_hour_stats.mdns_total, 5);
+        assert_eq!(
+            mgr.db_manager.as_ref().unwrap().load_hourly_bucket(curr_hour).unwrap().mdns_total,
+            5
+        );
+
+        // Also test starting pure in-memory and attaching to an existing DB with prior rows
+        let prev_hour = curr_hour - 3600;
+        let mut mem_mgr = CommandServerManager::new_at(None, None, vec!["eth0".to_string()], prev_hour + 10);
+        mgr.db_manager.as_ref().unwrap().save_hourly_buckets(&[HourlyStatsRow {
+            hour_ts: prev_hour,
+            counts: HourlyStatsCounts { mdns_total: 4, mdns_forwarded: 4, ..Default::default() },
+        }]);
+        mem_mgr.record_message_deferred_at(make_dummy_mdns_record(1), prev_hour + 10);
+        mem_mgr.record_message_deferred_at(make_dummy_mdns_record(1), now_ts);
+        mem_mgr.apply_updated_config(cfg).unwrap();
+        assert_eq!(
+            mem_mgr.db_manager.as_ref().unwrap().load_hourly_bucket(curr_hour).unwrap().mdns_total,
+            6
+        );
+        assert_eq!(
+            mem_mgr.db_manager.as_ref().unwrap().load_hourly_bucket(prev_hour).unwrap().mdns_total,
+            5
+        );
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[tokio::test]
+    async fn test_in_flight_flush_visible_to_history_and_skipped_after_clear() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let db_path = std::env::temp_dir().join(format!("mdns_inflight_{}.db", nanos));
+        let now_ts = now_unix_secs();
+        let curr_hour = floor_to_hour(now_ts);
+        let prev_hour = curr_hour - 3600;
+        let tracking = Some(TrackingConfig {
+            enabled: true,
+            max_records: 1000,
+            db_path: db_path.to_string_lossy().to_string(),
+            flush_interval_seconds: 60,
+            retention_days: 7,
+            history_retention_days: None,
+            max_history_records: None,
+        });
+
+        let mut mgr = CommandServerManager::new_at(None, tracking, vec!["eth0".to_string()], prev_hour + 10);
+        mgr.record_message_deferred_at(make_dummy_mdns_record(1), prev_hour + 20);
+        // Roll over to current hour so prev_hour moves into hourly_buckets
+        mgr.record_message_deferred_at(make_dummy_mdns_record(0), curr_hour + 10);
+
+        // Prepare flush task WITHOUT executing it yet
+        let flush_task = mgr.prepare_flush_task(true, false).expect("flush task");
+        assert!(mgr.hourly_buckets.is_empty());
+
+        let mgr_arc = Arc::new(Mutex::new(mgr));
+
+        // 1. Completed hour must remain visible via api_stats_history while flush is in flight
+        let Json(mid_resp) = api_stats_history(
+            State(mgr_arc.clone()),
+            Query(StatsHistoryQuery {
+                hours: Some(24),
+                tz_offset_minutes: Some(0),
+            }),
+        ).await;
+        let mid_buckets = mid_resp["data"]["buckets"].as_array().unwrap();
+        assert_eq!(mid_buckets.len(), 2);
+        assert_eq!(mid_buckets[0]["mdns"]["forwarded"], 1);
+        assert_eq!(mid_buckets[1]["mdns"]["dropped"], 1);
+
+        // 2. Clear hourly stats before stale flush_task executes
+        let _ = api_clear(
+            State(mgr_arc.clone()),
+            axum::extract::Json(ClearCommandBody {
+                clear_global: false,
+                clear_hourly: true,
+                clear_tracking: false,
+            }),
+        ).await;
+
+        // 3. Running stale flush_task must NOT resurrect cleared hourly rows
+        flush_task.execute();
+        let mgr_guard = mgr_arc.lock().await;
+        assert_eq!(mgr_guard.db_manager.as_ref().unwrap().earliest_hourly_timestamp(), None);
+        assert!(mgr_guard.in_flight_hourly.lock().unwrap().is_empty());
 
         let _ = std::fs::remove_file(&db_path);
     }

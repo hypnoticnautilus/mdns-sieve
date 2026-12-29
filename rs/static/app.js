@@ -5,9 +5,7 @@ if (isNaN(autoRefreshInterval) || autoRefreshInterval < 1) autoRefreshInterval =
 let autoRefreshEnabled = localStorage.getItem('autoRefreshEnabled') !== 'false';
 let selectedDashboardRange = localStorage.getItem('dashboardTimeRange') || 'all';
 let lastRetentionDays = null;
-let lastStatsHistoryData = null;
-let lastAllTimeMdns = null;
-let lastAllTimeSsdp = null;
+let historyRequestSeq = 0;
 let refreshTimer = null;
 let knownInterfaces = new Set();
 
@@ -562,7 +560,9 @@ async function refreshData() {
 
   try {
     const requests = [fetchApi('/api/stats')];
+    let reqSeq = null;
     if (currentMainView === 'live') {
+      reqSeq = ++historyRequestSeq;
       requests.push(fetchApi(buildStatsHistoryUrl()));
     }
     const [statsRes, historyRes] = await Promise.all(requests);
@@ -579,17 +579,14 @@ async function refreshData() {
       ssdpBadge.classList.toggle('hidden', Boolean(statsRes.ssdp_enabled));
     }
 
-    lastAllTimeMdns = normalizeStatsCounts(statsRes.data);
-    lastAllTimeSsdp = normalizeStatsCounts(statsRes.ssdp);
-    updateAllTimeStatsUI(lastAllTimeMdns, lastAllTimeSsdp);
+    updateAllTimeStatsUI(normalizeStatsCounts(statsRes.data), normalizeStatsCounts(statsRes.ssdp));
 
     const retentionDays = Math.max(1, parseInt(statsRes.retention_days || '7', 10) || 7);
     const trackingEnabled = statsRes.tracking_enabled !== false;
     renderDashboardRangeControls(retentionDays);
     updateInMemoryBadge(trackingEnabled);
 
-    if (historyRes && historyRes.data) {
-      lastStatsHistoryData = historyRes.data;
+    if (historyRes && historyRes.data && reqSeq === historyRequestSeq) {
       updateDashboardHistoryUI(historyRes.data);
     }
 
@@ -654,12 +651,16 @@ function renderDashboardRangeControls(retentionDays) {
   if (!container) return;
 
   const maxHours = Math.max(24, retentionDays * 24);
-  if (selectedDashboardRange !== 'all') {
-    const parsed = parseInt(selectedDashboardRange, 10);
-    if (isNaN(parsed) || parsed < 1 || parsed >= maxHours) {
-      selectedDashboardRange = 'all';
-      localStorage.setItem('dashboardTimeRange', 'all');
-    }
+  const options = DASHBOARD_RANGE_PRESETS.filter(p => p.hours < maxHours);
+  options.push({
+    key: 'all',
+    hours: maxHours,
+    label: retentionDays === 1 ? 'All (24h)' : `All (${retentionDays}d)`,
+  });
+
+  if (!options.some(opt => opt.key === selectedDashboardRange)) {
+    selectedDashboardRange = 'all';
+    localStorage.setItem('dashboardTimeRange', 'all');
   }
 
   if (lastRetentionDays === retentionDays && container.children.length > 0) {
@@ -670,13 +671,6 @@ function renderDashboardRangeControls(retentionDays) {
   }
 
   lastRetentionDays = retentionDays;
-  const options = DASHBOARD_RANGE_PRESETS.filter(p => p.hours < maxHours);
-  options.push({
-    key: 'all',
-    hours: maxHours,
-    label: retentionDays === 1 ? 'All (24h)' : `All (${retentionDays}d)`,
-  });
-
   container.innerHTML = options
     .map(opt => {
       const active = opt.key === selectedDashboardRange ? ' active' : '';
@@ -699,14 +693,17 @@ async function selectDashboardRange(rangeKey) {
 }
 
 async function loadDashboardHistory() {
+  const reqSeq = ++historyRequestSeq;
   try {
     const historyRes = await fetchApi(buildStatsHistoryUrl());
+    if (reqSeq !== historyRequestSeq) return;
     if (historyRes && historyRes.data) {
-      lastStatsHistoryData = historyRes.data;
       updateDashboardHistoryUI(historyRes.data);
     }
   } catch (err) {
-    showOfflineOverlay(err.message);
+    if (reqSeq === historyRequestSeq) {
+      showOfflineOverlay(err.message);
+    }
   }
 }
 
@@ -816,7 +813,7 @@ function createHatchPattern(ctx, bgColor, stripeColor) {
 }
 
 function formatHourMinute(date) {
-  return `${String(date.getHours()).padStart(2, '0')}:00`;
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
 function formatShortDate(date) {
@@ -827,10 +824,11 @@ function formatBucketLabel(bucket, bucketSeconds, totalSpanHours) {
   if (bucket.is_live) {
     return bucketSeconds >= 86400 ? 'Today' : 'Now';
   }
-  const d = new Date(bucket.timestamp * 1000);
   if (bucketSeconds >= 86400) {
-    return formatShortDate(d);
+    const mid = new Date((bucket.timestamp + bucketSeconds / 2) * 1000);
+    return formatShortDate(mid);
   }
+  const d = new Date(bucket.timestamp * 1000);
   if (bucketSeconds >= 21600 || totalSpanHours > 24) {
     return `${formatShortDate(d)} ${formatHourMinute(d)}`;
   }
@@ -838,12 +836,14 @@ function formatBucketLabel(bucket, bucketSeconds, totalSpanHours) {
 }
 
 function formatBucketTooltipTitle(bucket, bucketSeconds) {
+  if (bucketSeconds >= 86400) {
+    const mid = new Date((bucket.timestamp + bucketSeconds / 2) * 1000);
+    const midDate = formatShortDate(mid);
+    return bucket.is_live ? `${midDate} (Today, live)` : midDate;
+  }
   const start = new Date(bucket.timestamp * 1000);
   const end = new Date(bucket.end_timestamp * 1000);
   const startDate = formatShortDate(start);
-  if (bucketSeconds >= 86400) {
-    return bucket.is_live ? `${startDate} (Today, live)` : startDate;
-  }
   const startTime = formatHourMinute(start);
   if (bucket.is_live) {
     return `${startDate}, ${startTime} – Now (in progress, live)`;
@@ -1068,7 +1068,6 @@ async function executeClearStats() {
             chart.update('none');
           }
         });
-        lastStatsHistoryData = null;
       }
 
       if (clearTracking && currentMainView === 'history') {
