@@ -74,6 +74,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ssdp_reflector.run().await;
     });
 
+    let flush_mgr = manager.clone();
+    let _flush_handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        // Skip the immediate first tick so startup does not trigger an instant flush
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let flush_task = {
+                let mut mgr = flush_mgr.lock().await;
+                mgr.rollover_hour_if_needed(crate::server::now_unix_secs());
+                mgr.prepare_flush_task(false, true)
+            };
+            if let Some(task) = flush_task {
+                let _ = tokio::task::spawn_blocking(move || task.execute()).await;
+            }
+        }
+    });
+
     // Handle signals for graceful shutdown
     match signal::ctrl_c().await {
         Ok(()) => {
