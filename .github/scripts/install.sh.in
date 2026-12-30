@@ -52,7 +52,17 @@ trap cleanup EXIT INT TERM
 CONFIG_PATH="/etc/mdns-sieve/config.yaml"
 echo "Installing mdns-sieve (${VERSION}-r${RELEASE}, ${ARCH}) from ${TAG}..."
 
-if [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
+if [ -f /etc/openwrt_release ] && command -v apk >/dev/null 2>&1; then
+    echo "Detected OpenWrt (apk + procd)."
+    mkdir -p /etc/apk/keys
+    fetch_file "${BASE_URL}/${KEY_FILE}" "/etc/apk/keys/${KEY_FILE}"
+
+    APK_OPENWRT="mdns-sieve-${VERSION}-r${RELEASE}.openwrt.${ARCH}.apk"
+    fetch_file "${BASE_URL}/${APK_OPENWRT}" "${TMPDIR}/${APK_OPENWRT}"
+
+    apk add "${TMPDIR}/${APK_OPENWRT}"
+    echo "mdns-sieve installed and started via procd."
+elif [ -f /etc/alpine-release ] && command -v apk >/dev/null 2>&1; then
     CONFIG_PATH="/etc/mdns-sieve.yaml"
     echo "Detected Alpine Linux (apk + OpenRC)."
     mkdir -p /etc/apk/keys

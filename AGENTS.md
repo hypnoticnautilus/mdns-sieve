@@ -5,6 +5,7 @@ This file contains important context and commands to help AI agents work effecti
 ## Project Structure
 - `rs/`: Contains the core backend reflector daemon, SQLite database telemetry logic, and the embedded `axum` web GUI (Rust, with static frontend assets in `rs/static/`).
 - `pkg/apk/`: Contains Alpine Linux packaging scripts (`APKBUILD`, `mdns-sieve.initd`) and Docker build configuration.
+- `pkg/openwrt/`: Contains OpenWrt 25.12+ APKv3 packaging scripts (`build.sh`, `docker_build.sh`, `mdns-sieve.initd` for `procd`, `mdns-sieve.capabilities.json`, `mdns-sieve.keep`, `default-config.yaml`, and lifecycle scripts).
 - `pkg/nfpm/`: Contains `nfpm` configuration, `systemd` service unit, lifecycle scripts, and Docker build wrapper for `.deb` and `.rpm` packages.
 - `.github/`: Contains CI/release workflows (`workflows/`) and release asset/installer scripts (`scripts/`).
 - `.local/`: Used for local configurations, mock environments, and deployment scripts (e.g., `deploy.sh`). This is not checked in.
@@ -23,13 +24,16 @@ Always use `./rs/cargo.sh` for Cargo commands rather than invoking `cargo` direc
 # Package Alpine APKs using Docker (supports optional -k <private-key> for abuild signing)
 ./pkg/apk/docker_build.sh [-k <path-to-privkey>] -a <architecture> -o <output-dir> <path-to-binary>
 
+# Package OpenWrt 25.12+ APKv3 using Docker (supports optional -k <private-key> for apk mkpkg signing)
+./pkg/openwrt/docker_build.sh [-k <path-to-privkey>] -a <architecture> -o <output-dir> <path-to-binary>
+
 # Package .deb and .rpm packages using Docker (goreleaser/nfpm)
 ./pkg/nfpm/docker_build.sh -a <architecture> -o <output-dir> <path-to-binary>
 ```
 
 ### GitHub Actions CI / Release
 Automated testing, cross-compilation, and packaging workflows are defined in `.github/workflows/`:
-- `_build.yml`: Reusable workflow (`workflow_call`, `fetch-depth: 0` for `git describe`) that runs `./rs/cargo.sh test` and builds/packages `x86_64` and `aarch64` `.tar.gz`, `.apk`, `.deb`, and `.rpm` artifacts plus the `.rsa.pub` signing key.
+- `_build.yml`: Reusable workflow (`workflow_call`, `fetch-depth: 0` for `git describe`) that runs `./rs/cargo.sh test` and builds/packages `x86_64` and `aarch64` `.tar.gz`, Alpine `.apk`, OpenWrt `.openwrt.<arch>.apk`, `.deb`, and `.rpm` artifacts plus the `.rsa.pub` signing key.
 - `release.yml`: Triggered manually via `workflow_dispatch` or on version tags (`v*`); generates `install.sh`, a Markdown Downloads table, and Draft GitHub Releases when a tag is pushed.
 - `nightly.yml`: Triggered daily at `02:00 UTC` (skipping if `main` has no new commits since the `nightly` tag) or manually via `workflow_dispatch`; removes stale assets, generates `install.sh` and the Downloads table, and updates the rolling `nightly` tag and prerelease (`make_latest: false`).
 - Uses `PACKAGING_RSA_KEY` secret if configured in GitHub repository secrets, falling back to ephemeral keys if omitted.

@@ -65,6 +65,12 @@ Download the package for your distribution from the [Nightly Builds](https://git
   cp *.rsa.pub /etc/apk/keys/
   apk add ./mdns-sieve-*.apk
   ```
+* **OpenWrt 25.12+ (`.openwrt.<arch>.apk`):**
+  ```sh
+  cp *.rsa.pub /etc/apk/keys/
+  apk add ./mdns-sieve-*.openwrt.aarch64.apk   # or x86_64
+  ```
+  *(Uses APKv3 with `arch: noarch` metadata so a single `aarch64` package installs on any `aarch64_*` sub-architecture such as `aarch64_cortex-a53`, `aarch64_cortex-a72`, or `aarch64_generic`.)*
 * **Other Linux (`.tar.gz`):**
   ```sh
   ARCH=$(uname -m)   # x86_64 or aarch64
@@ -100,6 +106,11 @@ web_server:
   rc-update add mdns-sieve default
   rc-service mdns-sieve start
   ```
+* **OpenWrt 25.12+ (`.openwrt.<arch>.apk`):** Automatically creates the `mdns-sieve` user/group (when available), preserves `/etc/mdns-sieve/` across `sysupgrade` via `/lib/upgrade/keep.d/mdns-sieve`, and enables/starts the `procd` service (`/etc/init.d/mdns-sieve`). Logs go to `logread -e mdns-sieve`, and the SQLite DB defaults to `/var/lib/mdns-sieve/responses.db` (RAM `/tmp` on OpenWrt to avoid flash wear):
+  ```sh
+  /etc/init.d/mdns-sieve restart
+  ```
+  If `procd-ujail` (`/sbin/ujail`) is installed, the service runs as the unprivileged `mdns-sieve` user retaining only `CAP_NET_RAW` via `/etc/capabilities/mdns-sieve.json`; otherwise it falls back to `root`.
 
 <details>
 <summary>Manual systemd / foreground setup (only needed for raw <code>.tar.gz</code> installs)</summary>
@@ -210,6 +221,7 @@ This repository is organized as follows:
   * `src/main.rs` — CLI entrypoint, configuration loading, and signal handling.
   * `static/` — Embedded frontend assets (`index.html`, `app.js`, `style.css`, `favicon.svg`).
 * `pkg/apk/` — Alpine Linux packaging scripts, OpenRC init script, and Docker build wrapper.
+* `pkg/openwrt/` — OpenWrt 25.12+ APKv3 packaging scripts, `procd` init script, capabilities file, `sysupgrade` keep file, and Docker build wrapper.
 * `pkg/nfpm/` — `nfpm` configuration, `systemd` service unit, and scripts for `.deb` and `.rpm` packages.
 * `.github/` — CI, release, and nightly build workflows plus release asset/installer generators.
 

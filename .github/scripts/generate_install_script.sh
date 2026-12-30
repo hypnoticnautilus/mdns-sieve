@@ -13,7 +13,7 @@ FULL_VER=""
 for f in "${FILES_DIR}"/mdns-sieve-*.x86_64.apk "${FILES_DIR}"/mdns-sieve-*.aarch64.apk; do
     base="$(basename "$f")"
     case "$base" in
-        mdns-sieve-openrc-*) continue ;;
+        mdns-sieve-openrc-*|*.openwrt.*) continue ;;
         mdns-sieve-*.x86_64.apk)
             FULL_VER="${base#mdns-sieve-}"
             FULL_VER="${FULL_VER%.x86_64.apk}"
